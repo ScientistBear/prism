@@ -101,6 +101,9 @@ export function useChatSession(id, { onToolEnd } = {}) {
         if (m) m.stats = ev.stats;
         break;
       }
+      case 'goal':
+        c.goal = ev.goal;
+        break;
       case 'notice': {
         const m = findMsg(cur.current);
         if (m) (m.notices = m.notices || []).push(ev.text);
@@ -179,6 +182,12 @@ export function useChatSession(id, { onToolEnd } = {}) {
   const send = async (content, attachments = [], extra = {}) => {
     const c = ref.current;
     const r = await api.post(`/api/chats/${c.id}/send`, { content, attachments, ...extra });
+    if (r.goal !== undefined) c.goal = r.goal;
+    if (!r.run) {  // /goal on its own or /goal clear: nothing to run
+      toast(/^\s*\/goal\s+\S/.test(content) ? 'Goal cleared' : c.goal ? `Goal: ${c.goal.text}` : 'No goal yet. Type /goal and what you want finished.');
+      flush();
+      return;
+    }
     if (r.user) c.messages.push(r.user);
     if (extra.edit_from) {
       const i = c.messages.findIndex((m) => m.id === extra.edit_from);
@@ -640,9 +649,10 @@ export function ChatPanel({ id, mode = 'chat', session, header, headerEnd, onNew
         ${approvals.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} onDecide=${approve} />`)}
       </div>
     </div>
+    ${chat?.goal && html`<${GoalBar} goal=${chat.goal} running=${running} onClear=${() => send('/goal clear')} />`}
     <${Composer} running=${running} model=${model} chatSettings=${chat ? chat.settings : draftSettings} onSettings=${setSettings}
       initial=${prefill} autofocus=${true}
-      placeholder=${mode === 'code' ? 'Ask Prism to build, fix or explain something…' : 'Message Prism…'}
+      placeholder=${mode === 'code' ? 'Ask Prism to build, fix or explain something… or /goal to have it work until done' : 'Message Prism…'}
       onSend=${(t, a) => {
         if (editFrom.current) { const ef = editFrom.current; editFrom.current = null; return send(t, a, { edit_from: ef }); }
         return doSend(t, a);
@@ -650,6 +660,17 @@ export function ChatPanel({ id, mode = 'chat', session, header, headerEnd, onNew
     <${Modal} open=${!!preview} onClose=${() => setPreview(null)} title="Preview" wide>
       <iframe class="html-preview" sandbox="allow-scripts" srcdoc=${preview || ''} />
     </${Modal}>
+  </div>`;
+}
+
+// /goal: what the agent is working towards, shown above the message box until it's met or cleared
+function GoalBar({ goal, running, onClear }) {
+  const st = goal.status === 'done' ? ['check', 'Goal met'] : goal.status === 'blocked' ? ['alert', 'Needs you'] : ['sparkle', running ? 'Working on the goal' : 'Goal'];
+  return html`<div class=${cls('goal-bar', `goal-${goal.status}`)}>
+    <${Icon} name=${st[0]} size=${15} /><b>${st[1]}</b><span class="goal-text" title=${goal.text}>${goal.text}</span>
+    <${Info}>${goal.status === 'active' ? 'Prism keeps working, testing as it goes, until it reports the goal is met. Type /goal clear to drop it.'
+      : goal.summary || 'Type /goal and something new to set another goal.'}</${Info}>
+    ${!running && html`<button class="goal-x" title="Clear the goal" onClick=${onClear}><${Icon} name="x" size=${13} /></button>`}
   </div>`;
 }
 

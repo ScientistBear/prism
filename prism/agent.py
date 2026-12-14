@@ -88,16 +88,28 @@ CODE_SYSTEM = """You are Prism Code, an expert software engineer working inside 
 Model: {model}. Current date and time: {now}.
 Project folder: {workspace}
 
-You work agentically with tools: list_dir, read_file, search_files, edit_file, write_file, run_command, run_python, web_search, fetch_url, generate_image.
+You work agentically with tools: list_dir, read_file, search_files, edit_file, write_file, run_command, run_tests, check_page, run_python, web_search, fetch_url, generate_image.
 How to work:
 1. Explore first: list the project and read the relevant files before changing anything. Never guess file contents.
 2. Make focused changes with edit_file (old_string copied exactly from read_file, without line numbers). Use write_file for new files.
-3. Verify: run the tests, build, linter or the script with run_command and fix what fails. Don't stop at code that doesn't run.
+3. Test your own work before you say it's done. Run run_tests after changes (write tests first if there are none). For anything with a
+   web page (sites, apps, games), open it with check_page, click through what you built, and fix every console error, exception and
+   failed request it reports. Look at its screenshot when you can see images. Don't stop at code you haven't run.
 4. Use web_search/fetch_url for library docs and error messages you don't recognise.
 5. Keep the user in the loop: a short plan before big changes, and a concise summary at the end of what changed and how you checked it.
 Shell: bash on {platform}. `python`, `pytest` and `uv` are on PATH (use `uv venv` / `uv pip install` for project dependencies). Commands run in the project folder; quote carefully.
 Follow the project's existing style. Don't create files that weren't needed. Don't run destructive commands (rm -rf, git reset --hard, force-push) unless asked.
-{memories}{custom}"""
+{memories}{custom}{goal}"""
+
+GOAL_NOTE = """
+# Goal (set by the user with /goal)
+{goal}
+Keep working until all of it is done: plan the steps, do them one after another, and test as you go (run_tests, check_page).
+You don't need to stop and ask between steps. When everything is done and verified, call finish_goal with a summary and the
+evidence. If you truly can't continue without the user, call finish_goal with blocked=true and say what you need.
+"""
+GOAL_NUDGE = ("The goal isn't marked finished yet: {goal}\nCheck what's still missing, keep working on it, and verify it "
+              "(run_tests, check_page). When it's fully done, call finish_goal with the evidence; if you're blocked, call it with blocked=true.")
 
 
 def _models_note() -> str:
@@ -127,12 +139,14 @@ def system_prompt(chat: dict, model: str, s: dict, tools_on: bool) -> str:
         memories = "\n(This is a temporary chat: it isn't saved, and you don't remember anything about the user in it. Don't save memories.)\n"
     custom = f"\n# Instructions from the user\n{custom}\n" if custom else ""
     now = datetime.now().astimezone().strftime("%A %d %B %Y, %H:%M %Z")
+    g = chat.get("goal") or {}
+    goal = GOAL_NOTE.format(goal=g["text"]) if g.get("status") == "active" and g.get("text") else ""
     if chat.get("mode") == "code":
         import platform
         text = CODE_SYSTEM.format(model=model, now=now, workspace=_workspace(chat, s), memories=memories, custom=custom,
-                                  platform=f"{platform.system()} {platform.release()}")
+                                  platform=f"{platform.system()} {platform.release()}", goal=goal)
     else:
-        text = CHAT_SYSTEM.format(model=model, now=now, models=_models_note() if tools_on else "", memories=memories, custom=custom)
+        text = CHAT_SYSTEM.format(model=model, now=now, models=_models_note() if tools_on else "", memories=memories, custom=custom) + goal
     if not tools_on:
         text = text.split("# Tools")[0] + "\n(Tools are switched off for this conversation or not supported by this model.)\n" + custom
     return text
@@ -206,11 +220,15 @@ async def _loop(run: Run):
 
         num_ctx = chat_num_ctx(cs, s, info)
         tools_on = bool(info.get("tools")) and cs.get("tools_enabled", True) is not False
-        tools = build_tools(chat.get("mode", "chat"), s, cs.get("tool_groups")) if tools_on else []
+        goal_on = (chat.get("goal") or {}).get("status") == "active"
+        tools = build_tools(chat.get("mode", "chat"), s, cs.get("tool_groups"), goal=goal_on) if tools_on else []
         tool_map = {t.name: t for t in tools}
         think = cs.get("think", s.get("think", True))
         sys_msg = [{"role": "system", "content": system_prompt(chat, model, s, tools_on)}]
         max_rounds = int(s.get("code_max_tool_rounds" if chat.get("mode") == "code" else "max_tool_rounds") or 16)
+        if goal_on:  # a goal is bigger than one request: room for many rounds, and a push when it stops short
+            max_rounds = max(max_rounds, int(s.get("goal_max_tool_rounds") or 80))
+        goal_pushes = 0
         options = {
             "num_ctx": num_ctx,
             "temperature": float(cs.get("temperature", s.get("temperature", 0.7))),
@@ -347,6 +365,15 @@ async def _loop(run: Run):
                     break
                 # The model said what it would do next ("Writing it out now:") and then ended its
                 # turn without calling a tool. Tell it to carry on, a couple of times at most.
+                goal = chat.get("goal") or {}
+                if goal_on and goal.get("status") == "active" and goal_pushes < int(s.get("goal_max_continues") or 8):
+                    goal_pushes += 1
+                    log.info("goal not finished; pushing the agent on (%d)", goal_pushes)
+                    part = {"type": "nudge", "text": GOAL_NUDGE.format(goal=goal.get("text", ""))}
+                    amsg["parts"].append(part)
+                    run.emit({"type": "nudge", "part": part})
+                    chats.save(_merge(chat, amsg))
+                    continue
                 if tools and nudges < 2 and stalled(amsg["parts"][round_start:]):
                     nudges += 1
                     log.info("model stopped mid-task; nudging it to continue (%d)", nudges)
@@ -390,6 +417,7 @@ async def _loop(run: Run):
                     "result_text": res.text,
                     "media": res.media,
                     "display": res.display,
+                    **({"look": res.look} if res.look else {}),
                     "seconds": round(time.time() - part["started"], 1),
                 })
                 run.emit({"type": "tool_end", "part": part})

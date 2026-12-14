@@ -38,7 +38,8 @@ function SystemPanel({ speech, onSpeech }) {
   };
   const holding = loaded.length || sys?.comfy_vram || talking.length;
   return html`<${Glass} class="panel ctl-card" bezel=${20}>
-    <h3><${Icon} name="cpu" size=${16} /> ${gpu ? gpu.name : 'This computer'}</h3>
+    <div class="ctl-head"><h3><${Icon} name="cpu" size=${16} /> ${gpu ? gpu.name : 'This computer'}</h3>
+      <${Button} size="sm" variant="ghost" icon="sparkle" onClick=${() => window.dispatchEvent(new CustomEvent('open-welcome'))} title="See what this computer can run and get suggested models">Scan my computer</${Button}></div>
     ${gpu ? html`<${Meter} label="Video memory" used=${gpu.vram_used * 1048576} total=${gpu.vram_total * 1048576} detail=${`GPU ${gpu.util}% busy · ${gpu.temp}°C`} />`
       : html`<p class="desc">${sys ? 'No NVIDIA GPU found.' : 'Reading…'}</p>`}
     ${ram?.total && html`<${Meter} label="System memory" used=${ram.total - ram.available} total=${ram.total} />`}

@@ -1,7 +1,9 @@
 import { html, useState, useEffect, useRef, useLayoutEffect, useStore, cls, Icon, api, toast, navigate, store, copyText } from './lib.js';
-import { Glass, IconButton, Button, ask } from './components.js';
+import { Glass, IconButton, Button, Popover, ask } from './components.js';
 
 export const mediaUrl = (m) => m.url || `/media/gallery/${m.file}`;
+const EXPORTS = [['glb', 'GLB', 'Shape and colours · Blender, games, web'], ['obj', 'OBJ (zip)', 'With its material and texture'],
+  ['stl', 'STL', 'Shape only · 3D printing'], ['ply', 'PLY', 'Shape and vertex data'], ['off', 'OFF', 'Shape only · simple text']];
 // grids show a small copy (the lightbox and downloads keep the original)
 export const thumbUrl = (m, w = 640) => (m.url || !/\.(png|jpe?g|webp)$/i.test(m.file || '') ? mediaUrl(m) : `/media/thumb/${m.file}?w=${w}`);
 
@@ -290,8 +292,9 @@ export function Lightbox() {
   };
   // open the picture in Image, Video or 3D, ready to work on
   const send = (to) => {
-    const route = { edit: '#/image/edit', video: '#/video', '3d': '#/3d', again: `#/${viewOf(m)}` }[to];
-    sessionStorage.setItem('prism-studio-prefill', JSON.stringify({ mode: to, image: m.id, prompt: m.prompt || '' }));
+    const route = { edit: '#/image/edit', video: '#/video', '3d': '#/3d', refine3d: '#/3d/refine', again: `#/${viewOf(m)}` }[to];
+    sessionStorage.setItem('prism-studio-prefill', JSON.stringify({ mode: to, image: m.id, prompt: m.prompt || '',
+      template: m.template, params: m.params, inputs: m.inputs }));
     setState(null);
     navigate(route);
     window.dispatchEvent(new CustomEvent('studio-prefill'));
@@ -325,12 +328,20 @@ export function Lightbox() {
       ${m.prompt && m.kind !== 'audio' && html`<div class="lb-prompt">${m.prompt}</div>`}
       ${details.length > 0 && html`<div class="lb-params">${details.map(([k, v]) => html`<span><i>${k}</i> ${String(v)}</span>`)}</div>`}
       <div class="lb-actions">
-        <a class="btn btn-glass btn-sm glass" href=${url} download><${Icon} name="download" size=${15} /><span>Save</span></a>
+        ${m.kind === '3d' && isGallery ? html`<${Popover} width=${230} class="select-pop" trigger=${({ toggle }) => html`
+            <${Button} size="sm" icon="download" onClick=${toggle}>Save as…</${Button}>`}>
+            ${({ close }) => html`<div class="select-list">${EXPORTS.map(([f, label, hint]) => html`
+              <a class="select-opt" href=${f === 'glb' ? url : `/api/gallery/${m.id}/export?format=${f}`} download onClick=${() => { close(); if (f !== 'glb') toast(`Converting to ${f.toUpperCase()}…`); }}>
+                <span>${label}</span><small>${hint}</small></a>`)}</div>`}
+          </${Popover}>`
+        : html`<a class="btn btn-glass btn-sm glass" href=${url} download><${Icon} name="download" size=${15} /><span>Save</span></a>`}
         ${m.prompt && html`<${Button} size="sm" icon="copy" onClick=${() => copyText(m.prompt)}>${m.kind === 'audio' ? 'Text' : 'Prompt'}</${Button}>`}
         ${isGallery && m.kind === 'image' && html`<${Button} size="sm" icon="film" onClick=${() => send('video')}>Animate</${Button}>`}
         ${isGallery && m.kind === 'image' && html`<${Button} size="sm" icon="wand" onClick=${() => send('edit')}>Edit</${Button}>`}
         ${isGallery && m.kind === 'image' && html`<${Button} size="sm" icon="box" onClick=${() => send('3d')} title="Turn this picture into a 3D model">3D</${Button}>`}
         ${isGallery && m.kind !== '3d' && !isSpeechClip(m) && html`<${Button} size="sm" icon="refresh" onClick=${() => send('again')}>Remix</${Button}>`}
+        ${isGallery && m.kind === '3d' && m.inputs?.length > 0 && !m.untextured && html`<${Button} size="sm" icon="refresh" onClick=${() => send('again')} title="Open its picture and settings in 3D to make it again">Remake</${Button}>`}
+        ${isGallery && m.kind === '3d' && !m.untextured && html`<${Button} size="sm" icon="sparkle" onClick=${() => send('refine3d')} title="Sharpen its shape with Hi3D">Refine</${Button}>`}
         ${isGallery && isSpeechClip(m) && html`<${Button} size="sm" icon="user" onClick=${saveVoice} title="Keep this voice so other clips can use it">Use as voice</${Button}>`}
         ${isGallery && html`<${Button} size="sm" icon="chat" onClick=${toChat}>Ask about it</${Button}>`}
         ${m.kind === 'image' && html`<${Button} size="sm" icon="wallpaper" onClick=${wallpaper}>Wallpaper</${Button}>`}

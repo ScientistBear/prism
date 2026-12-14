@@ -9,6 +9,7 @@ import logging
 import mimetypes
 import os
 import shutil
+import re
 import signal
 import time
 import uuid
@@ -265,6 +266,13 @@ async def put_settings(req: Request):
 
 
 # ---------------------------------------------------------------- language models
+
+@app.get("/api/system/scan")
+async def system_scan():
+    """The start-up helper: this computer's hardware and the models that suit it."""
+    from . import advisor
+    return await advisor.scan()
+
 
 @app.get("/api/llm/models")
 async def llm_models():
@@ -555,7 +563,8 @@ async def generate(req: Request):
     images = [media_path(r) for r in body.get("images", []) if r]
     images = [p for p in images if p]
     values = {k: body.get(k) for k in ("prompt", "negative_prompt", "width", "height", "seed", "steps", "cfg", "seconds", "fps", "length", "turbo",
-                                       "category", "reprompt")}
+                                       "category", "reprompt", "detail", "faces", "texture_size", "uv_method", "resolution",
+                                       "remove_background", "model3d")}
     count = max(1, min(int(body.get("count") or 1), 8))
     jobs = []
     for i in range(count):
@@ -617,6 +626,48 @@ async def gallery_file(name: str):
     if p.parent != config.GALLERY_DIR.resolve() or not p.exists():
         raise HTTPException(404)
     return FileResponse(p, headers={"Cache-Control": "max-age=31536000, immutable"})
+
+
+EXPORTS = {"glb": "model/gltf-binary", "obj": "model/obj", "stl": "model/stl", "ply": "application/ply", "off": "text/plain"}
+
+
+@app.get("/api/gallery/{gid}/export")
+async def gallery_export(gid: str, format: str = "glb"):
+    """A 3D model in another format. OBJ comes zipped with its material and textures; STL and PLY are shape only."""
+    meta = gallery_get(gid)
+    fmt = format.lower()
+    if not meta or meta.get("kind") != "3d" or fmt not in EXPORTS:
+        raise HTTPException(404)
+    src = config.GALLERY_DIR / meta["file"]
+    stem = re.sub(r"[^\w-]+", "-", (meta.get("prompt") or gid)[:40]).strip("-") or gid
+    if fmt == "glb":
+        return FileResponse(src, filename=f"{stem}.glb", media_type=EXPORTS[fmt])
+    out = config.CACHE_DIR / "exports" / f"{gid}.{fmt}{'.zip' if fmt == 'obj' else ''}"
+
+    def convert():
+        import trimesh
+        out.parent.mkdir(parents=True, exist_ok=True)
+        scene = trimesh.load(str(src), force="scene")
+        if fmt == "obj":  # OBJ keeps its materials and textures in side files: ship them together
+            import io
+            import zipfile
+            files = trimesh.exchange.obj.export_obj(scene, include_texture=True, return_texture=True, mtl_name=f"{stem}.mtl")
+            text, extras = files if isinstance(files, tuple) else (files, {})
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr(f"{stem}.obj", text)
+                for name, data in extras.items():
+                    z.writestr(name, data)
+        else:
+            mesh = scene.to_geometry() if hasattr(scene, "to_geometry") else scene.dump(concatenate=True)
+            mesh.export(str(out), file_type=fmt)
+
+    if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
+        try:
+            await asyncio.to_thread(convert)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(500, f"Couldn't convert it to {fmt.upper()}: {e}") from None
+    name = f"{stem}.{fmt}" + (".zip" if fmt == "obj" else "")
+    return FileResponse(out, filename=name, media_type="application/zip" if fmt == "obj" else EXPORTS[fmt])
 
 
 THUMBS = config.CACHE_DIR / "thumbs"
@@ -760,9 +811,24 @@ async def chat_send(cid: str, req: Request):
         c["model"] = body["model"]
         chats.save(c)
     user_msg = None
+    content = body.get("content", "")
+    # /goal <what to achieve>: the agent keeps working (and testing) until it calls finish_goal
+    # /goal clear: drop it.  /goal on its own: say what the goal is
+    gm = re.match(r"^\s*/goal\b\s*(.*)$", content, re.S)
+    if gm and not body.get("regenerate"):
+        text = gm.group(1).strip()
+        if text.lower() in ("clear", "stop", "off", "cancel", "none"):
+            c["goal"] = None
+            chats.save(c)
+            return {"run": None, "user": None, "goal": None}
+        if not text:
+            return {"run": None, "user": None, "goal": c.get("goal")}
+        c["goal"] = {"text": text[:4000], "status": "active", "set": time.time()}
+        chats.save(c)
+        content = f"Goal: {text}"
     if not body.get("regenerate"):
-        user_msg = {"id": uuid.uuid4().hex[:10], "role": "user", "content": body.get("content", ""),
-                    "attachments": body.get("attachments", []), "created": time.time()}
+        user_msg = {"id": uuid.uuid4().hex[:10], "role": "user", "content": content,
+                    "attachments": body.get("attachments", []), "created": time.time(), **({"goal": True} if gm else {})}
         for a in user_msg["attachments"]:
             a.pop("b64", None)
     else:
@@ -779,7 +845,7 @@ async def chat_send(cid: str, req: Request):
         run = await agent.start(cid, user_msg)
     except RuntimeError as e:
         raise HTTPException(409, str(e))
-    return {"run": run.id, "user": user_msg}
+    return {"run": run.id, "user": user_msg, "goal": c.get("goal")}
 
 
 @app.get("/api/runs/{run_id}/events")
@@ -795,7 +861,7 @@ async def chat_stop(cid: str):
     return {"ok": agent.stop(cid)}
 
 
-# ---------------------------------------------------------------- speech (Breeze TTS 2, Qwen3-TTS)
+# ---------------------------------------------------------------- speech (Breeze TTS 2, Qwen3-TTS, ZONOS3-Mini)
 
 @app.get("/api/tts")
 async def tts_status():
@@ -809,7 +875,8 @@ async def tts_speak(req: Request):
     try:
         return await tts.speak_to_gallery((b.get("text") or "").strip(), b.get("voice"), b.get("instruction"),
                                           b.get("cfg"), b.get("seed"), source=b.get("source") or "studio",
-                                          model=b.get("model"), language=b.get("language"))
+                                          model=b.get("model"), language=b.get("language"),
+                                          mood=b.get("mood"), pace=b.get("pace"))
     except tts.TTSError as e:
         raise HTTPException(409, str(e)) from None
 

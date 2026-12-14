@@ -8,6 +8,7 @@ trafilatura>=2.0
 pillow>=10
 pypdf>=4
 segno>=1.6
+trimesh>=4  # 3D export (OBJ, STL, PLY, OFF)
 # for the Python sandbox tool
 numpy>=2.0
 pandas>=2.2

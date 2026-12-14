@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import threading
@@ -151,11 +152,11 @@ def to_ollama(messages: list[dict], vision: bool, max_tool_chars: int = 6000, th
             parts = m.get("parts", [])
             if cut and idx == cut[0]:
                 parts = parts[cut[1] + 1:]
-            out.extend(_assistant(parts, thinking if idx > last_user else None, max_tool_chars))
+            out.extend(_assistant(parts, thinking if idx > last_user else None, max_tool_chars, vision and idx > last_user))
     return out
 
 
-def _assistant(parts: list[dict], keep: str | None, max_tool_chars: int) -> list[dict]:
+def _assistant(parts: list[dict], keep: str | None, max_tool_chars: int, see: bool = False) -> list[dict]:
     """One assistant message's parts -> assistant/tool/user messages, a round at a time."""
     out: list[dict] = []
     text, think, calls = "", "", []
@@ -191,10 +192,12 @@ def _assistant(parts: list[dict], keep: str | None, max_tool_chars: int) -> list
             result = p.get("result_text") or p.get("error") or "(no output)"
             if len(result) > max_tool_chars:
                 result = result[:max_tool_chars] + "\n…(truncated)"
-            calls.append({
-                "call": {"function": {"name": p.get("name"), "arguments": p.get("args") or {}}},
-                "result": {"role": "tool", "tool_name": p.get("name"), "content": result},
-            })
+            res = {"role": "tool", "tool_name": p.get("name"), "content": result}
+            if see and p.get("look"):  # screenshots from check_page: the model looks at them itself
+                imgs = [base64.b64encode(Path(f).read_bytes()).decode() for f in p["look"][-2:] if Path(f).is_file()]
+                if imgs:
+                    res["images"] = imgs
+            calls.append({"call": {"function": {"name": p.get("name"), "arguments": p.get("args") or {}}}, "result": res})
     flush()
     return out
 

@@ -1,9 +1,17 @@
-import { html, useState, useEffect, useStore, store, api, navigate, cls, Icon, toast, fmtBytes } from './lib.js';
+import { html, useState, useEffect, useRef, useStore, store, api, navigate, cls, Icon, toast, fmtBytes } from './lib.js';
 import { Glass, Button, IconButton, Segmented, Slider, Toggle, Select, Progress, Empty, Chip, Modal, Spinner, ask, Info } from './components.js';
 import { MediaItem, MediaMasonry, openLightbox, mediaUrl } from './media.js';
 
 const ASPECTS = [['1:1', 1, 1], ['4:5', 4, 5], ['3:4', 3, 4], ['2:3', 2, 3], ['9:16', 9, 16], ['16:9', 16, 9], ['3:2', 3, 2], ['4:3', 4, 3], ['21:9', 21, 9]];
 const RESOLUTIONS = [{ value: 480, label: '480p' }, { value: 720, label: '720p' }, { value: 1080, label: '1080p' }];
+// 3D settings (the TRELLIS Studio set); "detail" is the voxel grid, whose scale differs per model
+const DETAIL_TRELLIS = [{ value: 1024, label: 'Fast' }, { value: 1536, label: 'Standard' }, { value: 2048, label: 'Max' }];
+const DETAIL_HY = [{ value: 256, label: 'Standard' }, { value: 384, label: 'High' }, { value: 512, label: 'Max' }];
+const FACES = [{ value: 100000, label: '100k' }, { value: 300000, label: '300k' }, { value: 700000, label: '700k' }, { value: 1500000, label: '1.5M' }];
+const TEXTURES = [{ value: 1024, label: '1K' }, { value: 2048, label: '2K' }, { value: 4096, label: '4K' }];
+const UVS = [{ value: 'pec', label: 'Fast' }, { value: 'adaptive', label: 'Careful' }];
+const REFINE_RES = [{ value: 512, label: '512' }, { value: 1024, label: '1024' }, { value: 1536, label: '1536' }];
+const D3_KEYS = ['detail', 'faces', 'texture_size', 'uv_method'];
 
 function sizeFor(entry, aspect, res) {
   const p = entry?.params || {};
@@ -68,9 +76,11 @@ function JobCard({ j }) {
   </div>`;
 }
 
-// ------------------------------------------------------------------ speech (Breeze TTS 2, Qwen3-TTS)
+// ------------------------------------------------------------------ speech (Breeze TTS 2, Qwen3-TTS, ZONOS3-Mini)
 const DESCRIBE = '__describe';
-const MODEL_HINT = { breeze2: 'English and Chinese · vocal events', qwen3: '10 languages · built-in voices · faster' };
+const MODEL_HINT = { breeze2: 'English and Chinese · vocal events like (laugh)', qwen3: '10 languages · built-in voices · design a voice from words',
+  zonos3: '43 languages · 27 voices · moods · clones from any clip' };
+const PACES = ['Slower', 'Normal', 'Faster'];
 
 function SpeechForm({ onDone }) {
   const settings = useStore((x) => x.settings);
@@ -81,6 +91,8 @@ function SpeechForm({ onDone }) {
   const [describe, setDescribe] = useState('');
   const [direction, setDirection] = useState('');
   const [language, setLanguage] = useState('Auto');
+  const [mood, setMood] = useState('Neutral');
+  const [pace, setPace] = useState('Normal');
   const [seed, setSeed] = useState('');
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(0);
@@ -102,9 +114,11 @@ function SpeechForm({ onDone }) {
   const cur = installed.find((m) => m.id === model) || installed[0];
   const usable = info.voices.filter((x) => x.models.includes(cur.id));
   // a voice only the other model has (Qwen's built-in ones) falls back to the first one this model has
-  const vid = voice === DESCRIBE || usable.some((x) => x.id === voice) ? voice : usable[0]?.id;
+  const vid = (voice === DESCRIBE && cur.designs) || usable.some((x) => x.id === voice) ? voice : usable[0]?.id;
   const v = usable.find((x) => x.id === vid);
-  const qwen = cur.id === 'qwen3';
+  const moods = cur.moods?.length ? cur.moods : null;   // ZONOS3: moods instead of written directions
+  const langs = cur.pick_language ? (cur.languages.includes('Auto') ? cur.languages : ['Auto', ...cur.languages]) : null;
+  const lang = langs?.includes(language) ? language : 'Auto';
   const noDirection = v?.kind === 'cloned' && !cur.directs_clones;
   const speak = async () => {
     if (!text.trim()) { toast('Write something to say', 'error'); return; }
@@ -115,8 +129,9 @@ function SpeechForm({ onDone }) {
       : (!noDirection && direction.trim()) || undefined;
     setBusy(true); setStarted(Date.now());
     try {
-      const r = await api.post('/api/tts/speak', { text, model: cur.id, language: qwen ? language : undefined,
-        voice: vid === DESCRIBE ? null : vid, instruction, seed: seed === '' ? undefined : Number(seed) });
+      const r = await api.post('/api/tts/speak', { text, model: cur.id, language: langs && lang !== 'Auto' ? lang : undefined,
+        voice: vid === DESCRIBE ? null : vid, instruction: moods ? undefined : instruction, seed: seed === '' ? undefined : Number(seed),
+        mood: moods ? mood : undefined, pace: moods ? pace : undefined });
       toast(`Spoke ${r.params?.seconds ?? ''} s of audio in ${r.took} s`, 'ok');
       if (r.note) toast(r.note);
       window.dispatchEvent(new CustomEvent('gallery-changed'));
@@ -132,14 +147,14 @@ function SpeechForm({ onDone }) {
     load();
   };
   const options = [
-    ...usable.map((x) => ({ value: x.id, label: x.name, hint: x.kind === 'speaker' ? 'Qwen3-TTS voice' : x.builtin ? 'Built-in'
-      : x.kind === 'cloned' ? (x.ref_text ? 'Your voice' : 'Your voice · Qwen3-TTS only') : '' })),
-    { value: DESCRIBE, label: 'Describe a new voice…', hint: 'Voice design' },
+    ...usable.map((x) => ({ value: x.id, label: x.name, hint: x.kind === 'speaker' ? 'Qwen3-TTS voice' : x.kind === 'zonos' ? x.language
+      : x.builtin ? 'Built-in' : x.kind === 'cloned' ? 'Your voice' : '' })),
+    ...(cur.designs ? [{ value: DESCRIBE, label: 'Describe a new voice…', hint: 'Voice design' }] : []),
   ];
   return html`<div class="speech-form">
     ${installed.length > 1 && html`<div class="field"><span class="field-label">Model<${Info}>${MODEL_HINT[cur.id] || ''}</${Info}></span>
       <${Segmented} size="sm" value=${cur.id} onChange=${setModel} options=${installed.map((m) => ({ value: m.id, label: m.model }))} /></div>`}
-    <label class="field"><span class="field-label">What to say<${Info}>${cur.events ? 'English or Chinese · add (laugh), (sigh), (cough), (clears throat) where you want them' : 'Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish or Italian'}</${Info}></span>
+    <label class="field"><span class="field-label">What to say<${Info}>${cur.events ? 'English or Chinese · add (laugh), (sigh), (cough), (clears throat) where you want them' : moods ? 'Any of 43 languages; numbers, dates and prices are read out naturally' : 'Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish or Italian'}</${Info}></span>
       <textarea class="input prompt-box" rows="6" value=${text} onInput=${(e) => setText(e.target.value)}
         placeholder=${cur.events ? '(clears throat) Good evening, and welcome to the show. Tonight we have something special for you.' : 'Good evening, and welcome to the show. Tonight we have something special for you.'} /></label>
     <div class="field"><span class="field-label">Voice</span>
@@ -148,14 +163,21 @@ function SpeechForm({ onDone }) {
         ${v && !v.builtin && html`<${IconButton} icon="trash" title="Delete this voice" onClick=${remove} />`}
         <${Button} size="sm" icon="user" onClick=${() => setCloning(true)} title="Make a voice from a short recording">Clone</${Button}>
       </div>
-      ${v && html`<small class="voice-desc">${v.kind === 'cloned' ? (v.ref_text ? `Cloned from: “${v.ref_text}”` : 'Cloned from a recording without its words, so only Qwen3-TTS can use it.')
-        : v.kind === 'speaker' ? v.description : v.instruction}</small>`}</div>
+      ${v && html`<small class="voice-desc">${v.kind === 'cloned' ? (v.ref_text ? `Cloned from: “${v.ref_text}”` : 'Cloned from a recording without its words, so Breeze TTS 2 can\'t use it.')
+        : v.kind === 'speaker' || v.kind === 'zonos' ? v.description
+        : moods && v.kind === 'designed' ? `${cur.model} doesn't design voices from words, so this preset uses its closest voice.` : v.instruction}</small>`}</div>
     ${vid === DESCRIBE && html`<label class="field"><span class="field-label">Describe the voice<${Info}>Age, gender, tone, accent, pace</${Info}></span>
       <textarea class="input" rows="3" value=${describe} onInput=${(e) => setDescribe(e.target.value)} placeholder="A cheerful older woman with a soft Scottish accent and a gentle, unhurried way of speaking." /></label>`}
-    <label class="field"><span class="field-label">How to say it<${Info}>${noDirection ? `${cur.model} speaks a cloned voice as recorded; switch model to direct it` : 'Optional: emotion, pace, delivery'}</${Info}></span>
-      <input class="input" value=${noDirection ? '' : direction} disabled=${noDirection} onInput=${(e) => setDirection(e.target.value)} placeholder=${noDirection ? 'Not available for this voice' : 'Excited and a little out of breath'} /></label>
-    ${qwen && html`<div class="field"><span class="field-label">Language<${Info}>Auto works it out from the text</${Info}></span>
-      <${Select} value=${language} width=${200} options=${cur.languages.map((l) => ({ value: l, label: l }))} onChange=${setLanguage} /></div>`}
+    ${moods ? html`<div class="speech-row">
+        <div class="field"><span class="field-label">Mood</span>
+          <${Select} value=${mood} width=${170} options=${moods.map((m) => ({ value: m, label: m }))} onChange=${setMood} /></div>
+        <div class="field"><span class="field-label">Pace</span>
+          <${Segmented} size="sm" value=${pace} onChange=${setPace} options=${PACES.map((p) => ({ value: p, label: p }))} /></div>
+      </div>`
+    : html`<label class="field"><span class="field-label">How to say it<${Info}>${noDirection ? `${cur.model} speaks a cloned voice as recorded; switch model to direct it` : 'Optional: emotion, pace, delivery'}</${Info}></span>
+      <input class="input" value=${noDirection ? '' : direction} disabled=${noDirection} onInput=${(e) => setDirection(e.target.value)} placeholder=${noDirection ? 'Not available for this voice' : 'Excited and a little out of breath'} /></label>`}
+    ${langs && html`<div class="field"><span class="field-label">Language<${Info}>${moods ? 'Auto uses the voice\'s own language (English for your voices). Set it when the text is in another language.' : 'Auto works it out from the text'}</${Info}></span>
+      <${Select} value=${lang} width=${200} options=${langs.map((l) => ({ value: l, label: l === 'Auto' && moods ? 'Auto (the voice\'s)' : l }))} onChange=${setLanguage} /></div>`}
     <label class="field"><span class="field-label">Seed<${Info}>Empty = 42; change it for a different take</${Info}></span>
       <div style="display:flex;gap:6px"><input class="input" value=${seed} placeholder="42" onInput=${(e) => setSeed(e.target.value.replace(/\D/g, ''))} />
       <${IconButton} icon="shuffle" title="Random seed" onClick=${() => setSeed(String(Math.floor(Math.random() * 100000)))} /></div></label>
@@ -164,7 +186,7 @@ function SpeechForm({ onDone }) {
       <small>${busy ? `Working… ${Math.round((Date.now() - started) / 1000)} s${cur.up ? '' : ' (loading the model the first time)'}` : `${cur.model} · ${cur.up ? 'ready' : 'starts when you press Speak'}`}</small>
     </div>
     <${CloneVoice} open=${cloning} wordsOptional=${info.clone_without_words} onClose=${() => setCloning(false)}
-      onSaved=${(nv) => { setCloning(false); if (!nv.ref_text) setModel('qwen3'); load().then(() => setVoice(nv.id)); }} />
+      onSaved=${(nv) => { setCloning(false); if (!nv.ref_text && !cur.clones_without_words) setModel(installed.find((m) => m.clones_without_words)?.id || cur.id); load().then(() => setVoice(nv.id)); }} />
   </div>`;
 }
 
@@ -193,7 +215,7 @@ function CloneVoice({ open, onClose, onSaved, wordsOptional }) {
     <label class="field"><span class="field-label">Recording<${Info}>WAV, MP3, FLAC or OGG</${Info}></span>
       <input class="input" type="file" accept="audio/*" onChange=${(e) => setFile(e.target.files[0] || null)} /></label>
     <label class="field"><span class="field-label">Exact words in the recording${wordsOptional ? ' (optional)' : ''}
-      ${wordsOptional && html`<small>With them, both models can use the voice and the copy is closer. Without them, only Qwen3-TTS can, from the sound of the voice alone.</small>`}</span>
+      ${wordsOptional && html`<${Info}>With them, every speech model can use the voice and Qwen3-TTS copies it more closely. Without them, Breeze TTS 2 can't use it.</${Info}>`}</span>
       <textarea class="input" rows="3" value=${transcript} onInput=${(e) => setTranscript(e.target.value)} placeholder="Type exactly what is said, word for word." /></label>
   </${Modal}>`;
 }
@@ -208,7 +230,8 @@ const TABS = {
   video: { label: 'Video', icon: 'film', gallery: 'video', modes: [
     { value: 'create', label: 'Create', icon: 'film', mode: 'video', tasks: ['t2v', 'i2v'] },
     { value: 'enhance', label: 'Enhance', icon: 'sparkle', mode: 'tools', tasks: ['video-other'] }] },
-  '3d': { label: '3D', icon: 'box', gallery: '3d', modes: [{ value: 'create', label: 'Create', icon: 'box', mode: '3d', tasks: ['i23d', 't23d'] }] },
+  '3d': { label: '3D', icon: 'box', gallery: '3d', modes: [{ value: 'create', label: 'Create', icon: 'box', mode: '3d', tasks: ['i23d', 't23d'] },
+    { value: 'refine', label: 'Refine', icon: 'sparkle', mode: 'refine3d', tasks: ['refine3d'] }] },
   speech: { label: 'Speech', icon: 'wave', gallery: 'audio', only: (m) => isSpeechClip(m), modes: [] },
   sound: { label: 'Sound', icon: 'speaker', gallery: 'audio', only: (m) => !isSpeechClip(m), modes: [
     { value: 'create', label: 'Sounds', icon: 'speaker', mode: 'sound', tasks: ['sound'] },
@@ -240,6 +263,13 @@ export function MediaView({ route }) {
   const [category, setCategory] = useState(null);
   const [reprompt, setReprompt] = useState(null);
   const [recent, setRecent] = useState(null);
+  const [d3, setD3] = useState({});          // 3D settings: detail, faces, texture_size, uv_method
+  const [model3d, setModel3d] = useState(null);  // Refine: the model to sharpen
+  const [refineRes, setRefineRes] = useState(1024);
+  const [noBg, setNoBg] = useState(true);
+  const pending = useRef(null);              // settings to restore once their model is picked (Remake)
+  const [advanced, setAdvanced] = useState(() => localStorage.getItem('prism-advanced') === '1');
+  const toggleAdvanced = () => setAdvanced((a) => { localStorage.setItem('prism-advanced', a ? '0' : '1'); return !a; });
   const jobs = useStore((s) => s.genJobs);
   const deleted = useStore((s) => s.deleted);
   const settings = useStore((s) => s.settings);
@@ -256,7 +286,14 @@ export function MediaView({ route }) {
     sessionStorage.removeItem('prism-studio-prefill');
     const p = JSON.parse(pre);
     if (p.prompt && p.mode === 'again') setPrompt(p.prompt);
-    if (p.image && p.mode !== 'again') setImage({ id: p.image, url: `/media/gallery/${p.image}` });
+    if (p.image && p.mode !== 'again' && p.mode !== 'refine3d') setImage({ id: p.image, url: `/media/gallery/${p.image}` });
+    if (p.mode === 'refine3d') { setModel3d(p.image); setImage(null); }
+    // Remake: the same picture and settings (3D models remember the picture they were made from)
+    if (p.mode === 'again' && p.inputs?.[0]) {
+      const r = p.inputs[0];
+      setImage({ id: r, url: r.startsWith('/') ? r : `/media/gallery/${r}` });
+    }
+    if (p.mode === 'again' && p.template) { pending.current = { template: p.template, params: p.params || {} }; setTid(p.template); }
   };
   useEffect(() => {
     load(); loadRecent(); takePrefill();
@@ -291,7 +328,7 @@ export function MediaView({ route }) {
   const soundFit = (t) => /sfx|soundeffect/i.test(t.family + t.title) === wantsSfx;
   const entry = ready.find((t) => t.id === tid) || (mode === 'sound' && ready.find(soundFit))
     || ready.find((t) => t.id === (mode === 'video' ? settings?.default_video_model : mode === '3d' ? '3d_trellis2_image_to_model' : settings?.default_image_model)) || ready[0];
-  useEffect(() => { setTid(null); }, [md?.value]);
+  useEffect(() => { if (!pending.current) setTid(null); }, [md?.value]);
   useEffect(() => {
     if (!entry) return;
     const t = entry.params.turbo ? !!entry.params.turbo.default : null;
@@ -306,6 +343,18 @@ export function MediaView({ route }) {
     const cat = !opts.length ? null : keep ? category : mode === 'sound' && opts.includes('SFX') ? 'SFX' : entry.params.category?.default ?? opts[0];
     setCategory(cat);
     setReprompt(entry.params.reprompt ? !!entry.params.reprompt.default : null);
+    const d = {};
+    for (const k of D3_KEYS) if (entry.params[k]) d[k] = entry.params[k].default;
+    // Remake: put back the settings it was made with
+    const pre = pending.current?.template === entry.id ? pending.current.params : null;
+    if (pre) {
+      for (const k of D3_KEYS) if (pre[k] != null && d[k] != null) d[k] = pre[k];
+      if (pre.seed != null) setSeed(String(pre.seed));
+      if (pre.steps != null && entry.params.steps) setSteps(pre.steps);
+      if (pre.cfg != null && entry.params.cfg) setCfg(pre.cfg);
+      pending.current = null;
+    }
+    setD3(d);
     if (!(keep && seconds != null)) {
       setSeconds(len && fps ? Math.round(((len - 1) / fps) * 10) / 10 : entry.params.length ? 5
         : entry.params.duration ? (SOUND_KINDS[cat]?.[1] ?? Math.min(60, entry.params.duration.default || 30)) : null);
@@ -329,9 +378,15 @@ export function MediaView({ route }) {
   const needsImage = entry?.needs_image === 'required';
   const acceptsImage = entry && entry.needs_image !== 'none';
 
+  const models3d = mode === 'refine3d' ? (recent || []).filter((r) => r.kind === '3d' && !deleted.includes(r.id)) : [];
+  const target3d = models3d.find((r) => r.id === model3d) || models3d.find((r) => !r.untextured) || models3d[0];
   const go = async () => {
     if (!entry || busy) return;
     if (needsImage && !image) { toast(mode === '3d' ? 'Add a picture of the object first' : 'This model needs an input image', 'error'); return; }
+    if (mode === 'refine3d') {
+      if (!target3d) { toast('Make a 3D model first, then refine it here', 'error'); return; }
+      if (!image && !target3d.inputs?.length) { toast('Add a picture of the object: this model doesn\'t remember the one it was made from', 'error'); return; }
+    }
     if (entry.params.prompt && !prompt.trim() && mode !== 'tools') { toast('Write a prompt first', 'error'); return; }
     setBusy(true);
     try {
@@ -340,6 +395,7 @@ export function MediaView({ route }) {
         width: size?.w, height: size?.h, steps, cfg, turbo: turbo ?? undefined, seed: seed === '' ? null : Number(seed), count,
         seconds: (entry.kind === 'video' || isAudio) && seconds != null ? clampSec(seconds) : undefined, images: image ? [image.id] : [],
         category: entry.params.category ? category ?? undefined : undefined, reprompt: entry.params.reprompt ? reprompt ?? undefined : undefined,
+        ...d3, ...(mode === 'refine3d' ? { model3d: target3d.id, resolution: refineRes, remove_background: noBg } : {}),
       });
     } finally { setBusy(false); }
   };
@@ -369,7 +425,7 @@ export function MediaView({ route }) {
   const items = [...live, ...justDone, ...recentList];
   const results = items.filter((x) => !x.__job);
   const isSpeech = tab === 'speech';
-  const goLabel = mode === 'video' ? 'Generate video' : mode === 'edit' ? 'Apply edit' : mode === '3d' ? 'Make 3D model'
+  const goLabel = mode === 'video' ? 'Generate video' : mode === 'edit' ? 'Apply edit' : mode === '3d' ? 'Make 3D model' : mode === 'refine3d' ? 'Refine model'
     : mode === 'sound' ? (category === 'Music' ? 'Make music' : 'Make sound') : mode === 'music' ? 'Make music' : mode === 'tools' ? 'Run' : 'Generate';
   const promptLabel = mode === 'edit' ? 'What to change' : isAudio ? (category === 'Music' || mode === 'music' ? 'Describe the music' : 'Describe the sound') : 'Prompt';
   const placeholder = mode === 'video' ? 'A slow dolly shot through a rain-soaked neon alley, reflections rippling…'
@@ -394,8 +450,27 @@ export function MediaView({ route }) {
               <${Select} value=${entry.id} width=${360} options=${ready.map((t) => ({ value: t.id, label: t.title, t }))} onChange=${setTid}
                 renderOption=${(o) => html`<span class="mm-opt"><img src=${`/api/media/thumb/${o.t.id}`} onError=${(e) => (e.target.style.visibility = 'hidden')} /><span><b>${o.t.title}</b><small>${o.t.family}${o.t.size ? ' · ' + fmtBytes(o.t.size) : ''}</small></span></span>`} />
             </label>
-            ${acceptsImage && html`<div class="field"><span class="field-label">${mode === 'video' ? 'Start frame' : mode === '3d' ? 'Picture of the object' : 'Input image'}${!needsImage ? html`<small>Optional</small>` : ''}</span>
-              <${Dropzone} value=${image} onChange=${setImage} label=${mode === 'video' ? 'Animate an image' : mode === '3d' ? 'One object, plain background works best' : 'Image to work on'} /></div>`}
+            ${mode === 'refine3d' && html`<div class="field"><span class="field-label">3D model to refine<${Info}>Hi3D rebuilds its shape in much finer detail. The result is shape only, without colours, so it's best for 3D printing, sculpting or re-texturing.</${Info}></span>
+              ${models3d.length ? html`<${Select} value=${target3d?.id} width=${360} onChange=${setModel3d}
+                options=${models3d.map((r) => ({ value: r.id, label: r.prompt || r.model || 'Model', hint: `${r.untextured ? 'Refined · ' : ''}${new Date(r.created * 1000).toLocaleDateString()}` }))} />`
+              : html`<div class="slider-note">No 3D models yet. Make one in Create first.</div>`}</div>`}
+            ${acceptsImage && html`<div class="field"><span class="field-label">${mode === 'video' ? 'Start frame' : mode === '3d' || mode === 'refine3d' ? 'Picture of the object' : 'Input image'}${!needsImage ? html`<small>Optional</small>` : ''}
+              ${mode === 'refine3d' && html`<${Info}>Leave it empty to use the picture the model was made from.</${Info}>`}</span>
+              <${Dropzone} value=${image} onChange=${setImage} label=${mode === 'video' ? 'Animate an image' : mode === '3d' ? 'One object, plain background works best'
+                : mode === 'refine3d' ? (target3d?.inputs?.length ? 'Uses its own picture unless you add one' : 'Needed: a picture of this object') : 'Image to work on'} /></div>`}
+            ${mode === 'refine3d' && html`<div class="field"><span class="field-label">Detail<${Info}>1024 takes about 5 minutes on a 16 GB card. 1536 is the finest and much slower.</${Info}></span>
+                <${Segmented} size="sm" value=${refineRes} onChange=${setRefineRes} options=${REFINE_RES} /></div>
+              <${Toggle} label="Remove the picture's background" checked=${noBg} onChange=${setNoBg} />`}
+            ${mode === '3d' && Object.keys(d3).length > 0 && html`<div class="d3-grid">
+              ${d3.detail != null && html`<div class="field"><span class="field-label">Shape detail<${Info}>How fine the model's shape is. Max needs the most graphics memory and time.</${Info}></span>
+                <${Segmented} size="sm" value=${d3.detail} onChange=${(v) => setD3({ ...d3, detail: v })} options=${entry.params.detail.default >= 1024 ? DETAIL_TRELLIS : DETAIL_HY} /></div>`}
+              ${d3.faces != null && html`<div class="field"><span class="field-label">Max faces<${Info}>Fewer faces make a lighter file for games and the web; more keep fine detail.</${Info}></span>
+                <${Segmented} size="sm" value=${d3.faces} onChange=${(v) => setD3({ ...d3, faces: v })} options=${FACES} /></div>`}
+              ${d3.texture_size != null && html`<div class="field"><span class="field-label">Texture<${Info}>The size of the colour image wrapped around the model.</${Info}></span>
+                <${Segmented} size="sm" value=${d3.texture_size} onChange=${(v) => setD3({ ...d3, texture_size: v })} options=${TEXTURES} /></div>`}
+              ${d3.uv_method != null && html`<div class="field"><span class="field-label">UV unwrap<${Info}>How the texture is laid out. Fast runs on the graphics card; Careful uses the processor, is slower and makes fewer seams.</${Info}></span>
+                <${Segmented} size="sm" value=${d3.uv_method} onChange=${(v) => setD3({ ...d3, uv_method: v })} options=${UVS} /></div>`}
+            </div>`}
             ${category != null && html`<div class="field"><span class="field-label">Kind of sound</span>
               <${Segmented} size="sm" class="fill" value=${category} onChange=${pickCategory}
                 options=${[...(entry.params.category?.options || KIND_ORDER)].sort((a, b) => (KIND_ORDER.indexOf(a) + 1 || 99) - (KIND_ORDER.indexOf(b) + 1 || 99))
@@ -416,18 +491,22 @@ export function MediaView({ route }) {
               format=${(v) => `${v} s`} onInput=${(v) => setSeconds(clampSec(v))} edit=${{ min: 1, max: secMax, step: 0.5, unit: 's' }} />`}
             ${seconds != null && entry.max_seconds && seconds > entry.max_seconds && html`<div class="slider-note">${entry.title.split(':')[0]} is made for clips up to ${entry.max_seconds} s. Longer ones take much longer and can fall apart.</div>`}
             ${turbo != null && html`<${Toggle} label="Turbo" hint="The model's fast mode (a few-step LoRA): several times quicker, a little less detail" checked=${turbo} onChange=${pickTurbo} />`}
-            ${steps != null && html`<${Slider} label="Steps" min=${1} max=${stepsMax} value=${steps} onInput=${setSteps}
-              edit=${{ min: 1, max: 200, step: 1 }} />`}
-            ${steps != null && turbo && entry.params.steps_turbo && html`<div class="slider-hint">Turbo is tuned for ${entry.params.steps_turbo.default} steps.</div>`}
-            ${cfg != null && html`<${Slider} label="Guidance (CFG)" min=${0} max=${cfgMax} step=${0.1} value=${cfg} format=${(v) => Number(v).toFixed(1)} onInput=${setCfg}
-              edit=${{ min: 0, max: 30, step: 0.1 }} />`}
-            <div class="row2">
-              <label class="field"><span class="field-label">Seed<${Info}>Empty = random</${Info}></span>
+            ${mode !== '3d' && mode !== 'refine3d' && html`<label class="field"><span class="field-label">How many<${Info}>Make several at once, each with a different seed, and keep the best</${Info}></span>
+                <div class="filters">${[1, 2, 4].map((n) => html`<${Chip} active=${count === n} onClick=${() => setCount(n)}>${n}×</${Chip}>`)}</div></label>`}
+            <button type="button" class=${cls('adv-toggle', advanced && 'open')} onClick=${toggleAdvanced} aria-expanded=${advanced}>
+              <${Icon} name="chevron" size=${14} /><span>Advanced</span><small>${[steps != null && 'steps', cfg != null && 'guidance', 'seed'].filter(Boolean).join(', ')}</small></button>
+            ${advanced && html`<div class="adv-body">
+              ${steps != null && html`<${Slider} label="Steps" min=${1} max=${stepsMax} value=${steps} onInput=${setSteps}
+                edit=${{ min: 1, max: 200, step: 1 }} />`}
+              ${steps != null && turbo && entry.params.steps_turbo && html`<div class="slider-hint">Turbo is tuned for ${entry.params.steps_turbo.default} steps.</div>`}
+              ${steps != null && !turbo && html`<div class="slider-hint">More steps add detail and take longer. The model's default is a good start.</div>`}
+              ${cfg != null && html`<${Slider} label="Guidance (CFG)" min=${0} max=${cfgMax} step=${0.1} value=${cfg} format=${(v) => Number(v).toFixed(1)} onInput=${setCfg}
+                edit=${{ min: 0, max: 30, step: 0.1 }} />`}
+              ${cfg != null && html`<div class="slider-hint">How strictly it follows your words. Too high looks harsh.</div>`}
+              <label class="field"><span class="field-label">Seed<${Info}>The same seed and settings make the same result. Empty picks a new one each time.</${Info}></span>
                 <div style="display:flex;gap:6px"><input class="input" value=${seed} placeholder="random" onInput=${(e) => setSeed(e.target.value.replace(/\D/g, ''))} />
                 <${IconButton} icon="shuffle" title="Random seed" onClick=${() => setSeed(String(Math.floor(Math.random() * 2 ** 40)))} /></div></label>
-              ${mode !== '3d' && html`<label class="field"><span class="field-label">Batch</span>
-                <div class="filters">${[1, 2, 4].map((n) => html`<${Chip} active=${count === n} onClick=${() => setCount(n)}>${n}×</${Chip}>`)}</div></label>`}
-            </div>`}
+            </div>`}`}
         </div>
         ${!isSpeech && entry && html`<div class="studio-form-foot">
           <${Button} variant="primary" size="lg" icon="sparkle" loading=${busy} onClick=${go}>${goLabel}</${Button}>

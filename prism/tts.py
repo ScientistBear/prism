@@ -1,10 +1,13 @@
-"""Text to speech with Breeze TTS 2 or Qwen3-TTS.
+"""Text to speech with Breeze TTS 2, Qwen3-TTS or ZONOS3-Mini.
 
 Each model has its own small speech server that Prism starts on demand on the host (where the GPU
 driver is), like ComfyUI and Ollama:
 - Breeze TTS 2 ships one (`python -m breeze_infer.api`); about 7.7 GB of graphics memory.
 - Qwen3-TTS runs engines/qwen3_tts_server.py with the qwen3-tts folder's Python; it speaks the same
   API and keeps up to two of its three models loaded (about 4.5 GB each).
+- ZONOS3-Mini runs its own CUDA server (servers/sgl/scripts/serve.sh in the zonos3 folder); 43
+  languages, 30 built-in voices, cloning from a clip alone, and moods (happy, sad, calm...) instead of
+  written directions. Its first start compiles kernels for a few minutes.
 Only one runs at a time. They share the card like the other engines: other engines' memory is freed
 before speech, and the speech engine is stopped when chat, image or video work needs the card, or
 after it sits idle.
@@ -24,6 +27,7 @@ Saving any generated clip as a voice turns a designed voice into a stable cloned
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import logging
@@ -91,7 +95,9 @@ class Backend:
         return {"id": self.id, "model": self.title, "installed": self.installed(), "dir": str(d) if d else None,
                 "has_code": bool(d), "has_env": bool(self.python()), "has_weights": bool(self.weights()),
                 "running": self.running(), "ours": self.engine.started_by_us, "error": self.engine.last_error,
-                "languages": self.languages, "cfg": self.cfg, "events": self.events, "directs_clones": self.directs_clones}
+                "languages": self.languages, "cfg": self.cfg, "events": self.events, "directs_clones": self.directs_clones,
+                "moods": self.moods, "designs": self.designs, "pick_language": self.pick_language,
+                "clones_without_words": self.clones_without_words}
 
     async def up(self) -> bool:
         try:
@@ -100,8 +106,9 @@ class Backend:
         except Exception:
             return False
 
-    async def ensure(self, wait: float = 240) -> None:
+    async def ensure(self, wait: float | None = None) -> None:
         """Start the speech server if it isn't running (loading the model takes a little while)."""
+        wait = wait or self.start_wait
         if await self.up():
             return
         if not self.installed():
@@ -138,11 +145,22 @@ class Backend:
         log.info("%s stopped", self.title)
         return True
 
+    start_wait = 240         # seconds to wait for the server to come up
+    moods: list[str] = []    # ZONOS3: moods in place of written directions
+    designs = True           # makes a voice from a description
+    clones_without_words = False
+    pick_language = False
+
     def form(self, text: str, instruction: str | None, cfg: float, seed: int, speaker: str | None, language: str | None) -> dict:
         data = {"text": text, "seed": str(seed)}
         if instruction:
             data["instruction"] = instruction
         return data
+
+    async def speak(self, text: str, instruction: str | None, ref: tuple[bytes, str] | None, cfg: float, seed: int,
+                    speaker: str | None = None, language: str | None = None, controls: dict | None = None) -> tuple[bytes, int]:
+        """One passage -> (16-bit mono PCM, sample rate)."""
+        return await _request(self, text, instruction, ref, cfg, seed, speaker, language)
 
 
 def _sibling(name: str, marker: str, key: str) -> Path | None:
@@ -184,6 +202,7 @@ QWEN_KINDS = {"custom": "CustomVoice", "design": "VoiceDesign", "clone": "Base"}
 
 class Qwen3(Backend):
     id, title = "qwen3", "Qwen3-TTS"
+    pick_language = clones_without_words = True
     port_key, default_port = "qwen_tts_port", 7862
     languages = ["Auto", "English", "Chinese", "Japanese", "Korean", "German", "French", "Russian", "Portuguese", "Spanish", "Italian"]
     SERVER = config.ROOT / "engines" / "qwen3_tts_server.py"
@@ -224,7 +243,159 @@ class Qwen3(Backend):
         return data
 
 
-BACKENDS: dict[str, Backend] = {b.id: b for b in (Breeze("speech"), Qwen3("speech-qwen3"))}
+ZONOS_MOODS = {  # mood -> steering controls (ids of the bundle's studio controls) at doses inside their safe range
+    "Neutral": {}, "Happy": {"happy": 3}, "Calm": {"calm": 3}, "Sad": {"sad": 4}, "Angry": {"angry": 3},
+    "Excited": {"arousal": 3}, "Scared": {"scared": 8}, "Confused": {"confused": 2}, "Lively": {"lively": 5},
+    "Whisper": {"projection": -1.2}, "Loud": {"projection": 1.5},
+}
+ZONOS_PACE = {"Slower": {"pace": -1}, "Normal": {}, "Faster": {"pace": 1}}
+# Prism's described presets, as ZONOS3 voices (it doesn't design voices from words)
+ZONOS_PRESETS = {
+    "narrator-warm": ("Imogen", {"calm": 2}), "narrator-deep": ("Wyatt", {"deep": 2}), "friendly": ("Savannah", {"happy": 2}),
+    "energetic": ("Jett", {}), "storyteller": ("Rupert", {"age": 1.5, "raspy": 1}),
+}
+ZONOS_LANG_NAMES = {"English": "en_us", "French": "fr_fr", "German": "de", "Hindi": "hi", "Italian": "it", "Korean": "ko",
+                    "Mandarin Chinese": "cmn", "Portuguese": "pt_br", "Spanish": "es", "Telugu": "te"}
+
+
+class Zonos(Backend):
+    id, title = "zonos3", "ZONOS3-Mini"
+    port_key, default_port = "zonos_tts_port", 7864
+    start_wait = 1200  # the first start compiles its kernels
+    designs, pick_language, clones_without_words = False, True, True
+    moods = list(ZONOS_MOODS)
+    _bundle: dict | None = None
+    _langs: list[tuple[str, str]] | None = None
+
+    def folder(self):
+        return _sibling("zonos3", "servers/sgl/scripts/serve.sh", "zonos_dir")
+
+    def weights(self):
+        for snap in sorted((Path.home() / ".cache/huggingface/hub/models--Zyphra--ZONOS3-Mini/snapshots").glob("*")):
+            if (snap / "lm/zonos3_mini/model.pth").exists() and (snap / "autoencoder/generator.pt").exists():
+                return snap
+        return None
+
+    def cuda(self) -> Path | None:
+        for c in (config.get("zonos_cuda_home"), Path.home() / ".local/cuda-12.8", "/usr/local/cuda-12.8"):
+            if c and Path(c, "bin/nvcc").exists():
+                return Path(c)
+        return None
+
+    def installed(self):
+        return super().installed() and bool(self.cuda())
+
+    def command(self):
+        # its kernels compile with the GCC 14 installed beside CUDA 12.8 (CUDA 12.8 refuses newer compilers)
+        cuda = self.cuda()
+        cc = [f"CC={cuda}/bin/gcc", f"CXX={cuda}/bin/g++"] if (cuda / "bin/g++").exists() else []
+        return ["env", f"CUDA_HOME={cuda}", *cc, "HF_HUB_OFFLINE=1", f"PATH={cuda}/bin:{Path.home()}/.local/bin:/usr/bin:/bin",
+                "bash", str(self.folder() / "servers/sgl/scripts/serve.sh"), "--port", str(self.port()),
+                # sized for a desktop card: its default takes half the card (7.5 GB) for the model and a cache a
+                # datacentre needs; 0.2 is about 3 GB and still holds far more text than one request uses. And
+                # only the default audio decoder (the full-size one is 4 GB more).
+                "--memory-ratio", str(config.get("zonos_memory_ratio") or 0.2), "--decoders", "keep2_plain"]
+
+    def pattern(self):
+        # the server and the worker processes it spawns (they hold most of its graphics memory)
+        return r"^[^ ]*/zonos3/\.venv/bin/python[0-9.]* "
+
+    def stop(self):
+        if not self.engine.started_by_us:
+            return False
+        procs._kill(self.engine, self.pattern())
+        import subprocess
+        time.sleep(2)
+        subprocess.run(procs.host_cmd(["pkill", "-KILL", "-f", self.pattern()]), timeout=5, capture_output=True)
+        self.engine.proc = None
+        log.info("%s stopped", self.title)
+        return True
+
+    async def up(self):
+        try:
+            async with httpx.AsyncClient(timeout=2) as c:
+                return (await c.get(self.base() + "/v2/health")).status_code == 200
+        except Exception:
+            return False
+
+    @property
+    def languages(self) -> list[str]:  # type: ignore[override]
+        return [label for label, _ in self.language_codes()]
+
+    def language_codes(self) -> list[tuple[str, str]]:
+        if self._langs is None:
+            try:
+                reg = json.loads((self.folder() / "model/src/zonos3/registries/languages.json").read_text())
+                Zonos._langs = [(x["label"], x["code"]) for x in reg["server"]]
+            except Exception:
+                Zonos._langs = [("US English", "en_us")]
+        return self._langs
+
+    def code(self, language: str | None) -> str:
+        codes = dict(self.language_codes())
+        return codes.get(language or "", "en_us")
+
+    def voices(self) -> list[dict]:
+        """Its built-in voices, from the table in assets/default_voices/README.md."""
+        d = self.folder()
+        try:
+            text = (d / "assets/default_voices/README.md").read_text()
+        except Exception:
+            return []
+        out, lang = [], "English"
+        for line in text.splitlines():
+            if line.startswith("## "):
+                lang = line[3:].strip()
+            m = re.match(r"\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(male|female)\s*\|\s*`(default_[0-9a-f]+)`", line)
+            if m:
+                name, style, gender, sid = m.groups()
+                style = "" if style in ("—", "-") else style
+                desc = " ".join(x for x in (style.capitalize() if style else "", gender) if x)
+                out.append({"id": "zonos-" + name.lower(), "name": name, "kind": "zonos", "speaker_id": sid, "builtin": True,
+                            "language": lang, "description": f"{desc} voice · {lang}", "models": ["zonos3"]})
+        return out
+
+    def controls(self, picks: dict) -> dict:
+        """Studio control ids with doses -> the request's "<set>.<direction>": dose."""
+        if Zonos._bundle is None:
+            try:
+                b = json.loads((self.folder() / "assets/steering/studio_bundle_mect60k_x10.json").read_text())
+                Zonos._bundle = {c["id"]: c for c in b["ui"]["controls"]}
+            except Exception:
+                Zonos._bundle = {}
+        out: dict[str, float] = {}
+        for cid, dose in picks.items():
+            c = Zonos._bundle.get(cid)
+            if not c or not dose:
+                continue
+            for k, coef in (c["map"].get("+" if dose > 0 else "-") or {}).items():
+                out[k] = out.get(k, 0) + abs(dose) * coef
+        return out
+
+    async def speak(self, text, instruction, ref, cfg, seed, speaker=None, language=None, controls=None):
+        body = {"text": text, "language": self.code(language), "seed": seed, "stream": False, "format": "wav"}
+        if ref:
+            body["speaker_audio_base64"] = base64.b64encode(ref[0]).decode()
+        elif speaker:
+            body["speaker_embedding_id"] = speaker
+        if controls:
+            body["controls"] = controls
+            # controls that reshape the voice itself (age, depth, rasp, pitch) work on its speaker embedding
+            if any(k.split(".")[0] in ("identity", "pitch", "texture", "accents_en", "accents_l1") for k in controls):
+                body["speaker_mode"] = "embedding"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)) as c:
+            r = await c.post(self.base() + "/v2/generate", json=body)
+        if r.status_code != 200:
+            try:
+                msg = r.json().get("detail") or r.text
+            except Exception:
+                msg = r.text
+            raise TTSError(f"{self.title}: {str(msg)[:300]}")
+        with wave.open(io.BytesIO(r.content)) as w:
+            return w.readframes(w.getnframes()), w.getframerate()
+
+
+BACKENDS: dict[str, Backend] = {b.id: b for b in (Breeze("speech"), Qwen3("speech-qwen3"), Zonos("speech-zonos3"))}
 ENGINE = BACKENDS["breeze2"].engine  # older name
 
 _lock = asyncio.Lock()          # one speech request at a time, whichever model
@@ -345,7 +516,11 @@ def _voice_path(vid: str) -> Path:
 
 def voices() -> list[dict]:
     both = [b for b in BACKENDS if BACKENDS[b].installed()] or list(BACKENDS)
+    no_words = [b for b in both if BACKENDS[b].clones_without_words]
     out = [{**p, "kind": "designed", "builtin": True, "models": both} for p in PRESETS]
+    z = BACKENDS["zonos3"]
+    if z.installed():
+        out += z.voices()
     q = BACKENDS["qwen3"]
     if q.installed() and "custom" in q.kinds():
         out += [{"id": "qwen-" + n.lower().replace("_", "-"), "name": n.replace("_", " "), "speaker": n, "kind": "speaker",
@@ -353,7 +528,7 @@ def voices() -> list[dict]:
     for d in sorted(VOICES_DIR.iterdir(), key=lambda p: p.stat().st_mtime):
         try:
             meta = json.loads((d / "voice.json").read_text())
-            out.append({**meta, "builtin": False, "models": ["qwen3"] if qwen_only(meta) else both})
+            out.append({**meta, "builtin": False, "models": no_words if qwen_only(meta) else both})
         except Exception:
             continue
     return out
@@ -366,7 +541,7 @@ def qwen_only(v: dict | None) -> bool:
 
 def can_clone_without_words() -> bool:
     q = BACKENDS["qwen3"]
-    return q.installed() and "clone" in q.kinds()
+    return (q.installed() and "clone" in q.kinds()) or BACKENDS["zonos3"].installed()
 
 
 def get_voice(vid: str | None) -> dict | None:
@@ -505,19 +680,40 @@ def _wav(pcm: bytes, rate: int) -> bytes:
 
 async def synthesize(text: str, voice: str | None = None, instruction: str | None = None,
                      cfg: float | None = None, seed: int | None = None, on_progress=None,
-                     model: str | None = None, language: str | None = None) -> tuple[bytes, dict]:
+                     model: str | None = None, language: str | None = None, mood: str | None = None,
+                     pace: str | None = None) -> tuple[bytes, dict]:
     """Speak `text`; returns (wav bytes, info). `instruction` directs delivery (or designs a voice).
-    `model` picks Breeze TTS 2 or Qwen3-TTS (default: the one in Settings); a Qwen built-in voice,
-    or one cloned without its words, always speaks with Qwen3-TTS."""
+    `model` picks Breeze TTS 2, Qwen3-TTS or ZONOS3-Mini (default: the one in Settings); a voice only one
+    model has speaks with that model. ZONOS3 takes `mood` and `pace` in place of written directions."""
     parts = split_text(text)
     if not parts:
         raise TTSError("There's nothing to say.")
     v = get_voice(voice) or (None if instruction else PRESETS[0] | {"kind": "designed"})
-    b = BACKENDS["qwen3"] if qwen_only(v) else backend(model)
+    b = backend(model)
+    if v and b.id not in v.get("models", [b.id]):  # a voice this model can't speak: use one that can
+        b = next((BACKENDS[m] for m in v["models"] if BACKENDS[m].installed()), b)
     if not b.installed():
         raise TTSError(f"{b.title} isn't installed.")
-    ref, speaker, note = None, None, None
+    ref, speaker, note, controls = None, None, None, None
     design = (instruction or "").strip() or None
+    if isinstance(b, Zonos):
+        picks = dict(ZONOS_MOODS.get(mood or "", {}))
+        if v and v.get("kind") == "designed":
+            name, extra = ZONOS_PRESETS.get(v["id"], ("Savannah", {}))
+            speaker = next((x["speaker_id"] for x in b.voices() if x["name"] == name), None)
+            picks = {**extra, **picks}
+        elif v and v.get("kind") == "zonos":
+            speaker = v["speaker_id"]
+        if language == "Auto":
+            language = None
+        if not language and v and v.get("language"):
+            language = next((label for label, code in b.language_codes() if code == ZONOS_LANG_NAMES.get(v["language"])), None)
+        for k, dose in ZONOS_PACE.get(pace or "", {}).items():
+            picks[k] = picks.get(k, 0) + dose
+        controls = b.controls(picks) or None
+        if design and not (v and v.get("kind") == "designed" and design == v.get("instruction")):
+            note = f"{b.title} doesn't follow written directions, so that part was left out; pick a mood instead."
+        design = None
     if v and v.get("kind") == "cloned":
         if isinstance(b, Qwen3) and "clone" not in b.kinds():
             raise TTSError("Qwen3-TTS clones voices with its Base model, which isn't downloaded.")
@@ -528,7 +724,7 @@ async def synthesize(text: str, voice: str | None = None, instruction: str | Non
             note, design = f"{b.title} can't direct a cloned voice, so the delivery instruction was left out.", None
     elif v and v.get("kind") == "speaker":
         speaker = v["speaker"]  # `instruction`, if any, directs how it speaks
-    elif v and not design:
+    elif v and not design and not isinstance(b, Zonos):
         design = v["instruction"]
     if isinstance(b, Qwen3) and not speaker and not ref and "design" not in b.kinds():
         raise TTSError("Qwen3-TTS designs voices with its VoiceDesign model, which isn't downloaded; pick one of its built-in voices.")
@@ -536,7 +732,7 @@ async def synthesize(text: str, voice: str | None = None, instruction: str | Non
         cfg = 4.0 if design else 1.0  # Breeze: CFG 4 makes it follow a description or direction
     seed = int(seed if seed is not None else 42)
     # a designed voice is only described: keep later passages in the same voice by cloning the first
-    keep_voice = not ref and not speaker and (not isinstance(b, Qwen3) or "clone" in b.kinds())
+    keep_voice = not ref and not speaker and not isinstance(b, Zonos) and (not isinstance(b, Qwen3) or "clone" in b.kinds())
     async with _lock:
         await _free_gpu(b)
         await b.ensure()
@@ -552,7 +748,7 @@ async def synthesize(text: str, voice: str | None = None, instruction: str | Non
             use_ref = ref or (first if keep_voice else None)
             # Qwen's cloning model takes no instruction; Breeze keeps following it
             ins = design if not (use_ref and not b.directs_clones) else None
-            chunk, rate = await _request(b, part, ins, use_ref, cfg, seed, speaker, language)
+            chunk, rate = await b.speak(part, ins, use_ref, cfg, seed, speaker, language, controls)
             if first is None and keep_voice:
                 first = (_wav(chunk, rate), part)
             start = len(pcm) / 2 / rate
@@ -563,15 +759,18 @@ async def synthesize(text: str, voice: str | None = None, instruction: str | Non
     seconds = len(pcm) / 2 / rate
     info = {"voice": (v or {}).get("name") or "Custom", "voice_id": (v or {}).get("id"), "instruction": instruction or None,
             "model": b.id, "cfg": cfg if b.cfg else None, "seed": seed,
-            "language": (language or "Auto") if isinstance(b, Qwen3) else None, "note": note,
+            "language": (language or "Auto") if isinstance(b, Qwen3) else (language or "US English") if isinstance(b, Zonos) else None,
+            "mood": mood if isinstance(b, Zonos) and mood and mood != "Neutral" else None,
+            "pace": pace if isinstance(b, Zonos) and pace and pace != "Normal" else None, "note": note,
             "seconds": round(seconds, 1), "took": round(time.time() - t0, 1), "parts": len(parts), "segments": segments}
     return _wav(pcm, rate), info
 
 
 async def speak_to_gallery(text: str, voice: str | None = None, instruction: str | None = None,
                            cfg: float | None = None, seed: int | None = None, source: str = "studio",
-                           model: str | None = None, language: str | None = None) -> dict:
-    wav, info = await synthesize(text, voice, instruction, cfg, seed, model=model, language=language)
+                           model: str | None = None, language: str | None = None, mood: str | None = None,
+                           pace: str | None = None) -> dict:
+    wav, info = await synthesize(text, voice, instruction, cfg, seed, model=model, language=language, mood=mood, pace=pace)
     b = BACKENDS[info["model"]]
     gid = "g_" + uuid.uuid4().hex[:10]
     (config.GALLERY_DIR / f"{gid}.wav").write_bytes(wav)

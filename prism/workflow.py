@@ -797,6 +797,17 @@ def find_params(flat: Flat, object_info: dict) -> dict[str, ParamInfo]:
                 add("fps", fid, nm)
         if n["class_type"] in IMAGE_LOADERS:
             add("image", fid, "image")
+        # 3D knobs (the TRELLIS Studio set): shape detail, face budget, texture size, UV unwrapping
+        if n["class_type"] == "Trellis2UpsampleStage" and "target_resolution" in specs:
+            add("detail", fid, "target_resolution")
+        if n["class_type"] == "VAEDecodeHunyuan3D" and "octree_resolution" in specs:
+            add("detail", fid, "octree_resolution")
+        if "target_face_count" in specs and specs["target_face_count"][0] == "INT":
+            add("faces", fid, "target_face_count")
+        if n["class_type"] == "PrimitiveInt" and re.search(r"texture", str((n.get("_meta") or {}).get("title", "")), re.I):
+            add("texture_size", fid, "value")
+        if n["class_type"] == "UnwrapMesh" and "segmenter" in specs:
+            add("uv_method", fid, "segmenter")
         if (n["class_type"] == "PrimitiveBoolean" and isinstance(ins.get("value"), bool)
                 and TURBO_RE.search(str((n.get("_meta") or {}).get("title", "")))):
             add("turbo", fid, "value")

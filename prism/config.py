@@ -60,16 +60,18 @@ DEFAULTS: dict = {
     "workspace": str(WORKSPACE_DIR),
     # media
     "default_image_model": "",
-    "tts_model": "breeze2",  # breeze2 (Breeze TTS 2) | qwen3 (Qwen3-TTS)
+    "tts_model": "breeze2",  # breeze2 (Breeze TTS 2) | qwen3 (Qwen3-TTS) | zonos3 (ZONOS3-Mini)
     "tts_voice": "narrator-warm",  # voice for Read aloud and Chat
     "tts_port": 7861,  # Breeze TTS 2's speech server
     "qwen_tts_port": 7862,  # Qwen3-TTS's speech server
+    "zonos_tts_port": 7864,  # ZONOS3-Mini's speech server (7863 is MOSS sound effects)
     "tts_idle_minutes": 10,  # the speech engine gives its graphics memory back after this long unused
     "default_video_model": "",
     "hf_token": "",
     "download_connections": 8,
     # remote access: the HTTPS port Prism gets on your tailnet (never 443/8443/10000, which Funnel can make public)
     "remote_port": 8420,
+    "welcomed": False,  # the start-up helper (hardware scan, suggested models, tour) has been seen
     # appearance (the UI reads these)
     "appearance": {
         "theme": "dark",

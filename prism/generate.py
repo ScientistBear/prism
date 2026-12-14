@@ -45,6 +45,7 @@ class GenJob:
     created: float = field(default_factory=time.time)
     finished: float | None = None
     prompt_id: str | None = None
+    inputs: list = field(default_factory=list)  # the pictures it was made from (gallery ids or upload urls)
 
     def public(self, with_preview=True) -> dict:
         d = asdict(self)
@@ -80,13 +81,13 @@ class Generator:
         return [j.public(with_preview=j.status == "running") for j in sorted(self.jobs.values(), key=lambda j: -j.created)][:50]
 
     def start(self, template: str, values: dict, images: list[Path] | None = None, source: str = "studio") -> GenJob:
-        job = self._new_job(template, values, source)
+        job = self._new_job(template, values, source, images)
         self.tasks[job.id] = asyncio.create_task(self._run(job, values, images or []))
         return job
 
     async def run(self, template: str, values: dict, images: list[Path] | None = None, source: str = "chat",
                   on_event: Callable[[GenJob], None] | None = None) -> GenJob:
-        job = self._new_job(template, values, source)
+        job = self._new_job(template, values, source, images)
         task = asyncio.create_task(self._run(job, values, images or [], on_event))
         self.tasks[job.id] = task
         try:
@@ -96,10 +97,11 @@ class Generator:
             raise
         return job
 
-    def _new_job(self, template, values, source) -> GenJob:
+    def _new_job(self, template, values, source, images=None) -> GenJob:
         e = catalog.entries.get(template) or {}
         job = GenJob(id=uuid.uuid4().hex[:10], template=template, title=e.get("title", template), kind=e.get("kind", "image"),
-                     prompt=values.get("prompt") or "", params={k: v for k, v in values.items() if k != "prompt"}, source=source)
+                     prompt=values.get("prompt") or "", params={k: v for k, v in values.items() if k != "prompt" and v is not None},
+                     source=source, inputs=[_input_ref(p) for p in images or []])
         self.jobs[job.id] = job
         self.emit(job)
         return job
@@ -150,8 +152,11 @@ class Generator:
             push()
 
     async def _execute(self, job: GenJob, values: dict, images: list[Path], push):
-        if (catalog.entries.get(job.template) or {}).get("engine") == "moss":
+        engine = (catalog.entries.get(job.template) or {}).get("engine")
+        if engine == "moss":
             return await self._execute_moss(job, values, push)
+        if engine == "hi3d":
+            return await self._execute_hi3d(job, values, images, push)
         s = config.load()
         if s.get("smart_vram"):
             job.stage = "Freeing VRAM"
@@ -299,6 +304,15 @@ class Generator:
             v["steps"] = max(1, min(200, int(values["steps"])))
         if values.get("cfg") is not None and values.get("cfg") != "" and "cfg" in params:
             v["cfg"] = float(values["cfg"])
+        # 3D settings, kept inside each node's own range
+        for key, lo, hi in (("detail", 16, 2048), ("faces", 0, 5_000_000), ("texture_size", 256, 8192)):
+            if values.get(key) not in (None, "") and key in params:
+                v[key] = max(lo, min(hi, int(values[key])))
+        if "detail" in v and params["detail"].default is not None:  # TRELLIS.2 takes 1024-2048 in steps of 128, HY 3D 16-512
+            d = params["detail"].default
+            v["detail"] = max(1024, (v["detail"] // 128) * 128) if d >= 1024 else min(512, v["detail"])
+        if values.get("uv_method") in ("pec", "adaptive") and "uv_method" in params:
+            v["uv_method"] = values["uv_method"]
         if values.get("turbo") is not None and "turbo" in params:
             v["turbo"] = bool(values["turbo"])  # the template's own fast path (e.g. Wan's Lightning LoRA)
         fps = None
@@ -323,6 +337,49 @@ class Generator:
         elif values.get("length") and "length" in params:
             v["length"] = int(values["length"])
         return v
+
+    async def _execute_hi3d(self, job: GenJob, values: dict, images: list[Path], push):
+        """Hi3D: refine a model from the gallery, guided by a picture (the one it was made from, unless you give one)."""
+        from . import hi3d
+        ref = values.get("model3d")
+        src = gallery_get(str(ref).rsplit("/", 1)[-1].split(".")[0]) if ref else None
+        if not src or src.get("kind") != "3d":
+            raise ComfyError("Pick the 3D model to refine.")
+        mesh = config.GALLERY_DIR / src["file"]
+        picture = images[0] if images else next((p for p in (media_path(r) for r in src.get("inputs") or []) if p), None)
+        if not picture:
+            raise ComfyError("Add a picture of the object: this model doesn't remember the one it was made from.")
+        job.inputs = job.inputs or [_input_ref(picture)]
+        job.prompt = job.prompt or src.get("prompt") or ""
+        job.stage = "Freeing VRAM"
+        push()
+        await ollama.unload_all()
+        try:
+            await comfy.free(force=True)
+        except Exception:
+            pass
+
+        def progress(p, stage):
+            job.progress, job.stage = float(p), stage
+            push()
+
+        seed = values.get("seed")
+        seed = random.randint(0, 2**31 - 1) if seed in (None, "") or int(seed) < 0 else int(seed) % (2**31)
+        res = int(values.get("resolution") or 1024)
+        res = 512 if res <= 512 else 1536 if res >= 1536 else 1024
+        steps = max(5, min(60, int(values.get("steps") or 25)))
+        job.params = {**job.params, "seed": seed, "resolution": res, "steps": steps, "refined_from": src["id"]}
+        out = config.CACHE_DIR / f"hi3d_{job.id}.glb"
+        try:
+            info = await hi3d.refine(picture, mesh, out, res, steps, seed, values.get("remove_background", True) is not False, progress)
+        except hi3d.Hi3DError as e:
+            raise ComfyError(str(e)) from None
+        job.stage = "Saving"
+        push()
+        data = out.read_bytes()
+        out.unlink(missing_ok=True)
+        extra = {"faces": int(float(info["faces"]))} if info.get("faces") else {}
+        job.results = [self._store(job, data, ".glb", untextured=True, **extra)]
 
     async def _execute_moss(self, job: GenJob, values: dict, push):
         """MOSS-SoundEffect: its own server, not a ComfyUI workflow."""
@@ -353,6 +410,8 @@ class Generator:
         kind = "3d" if ext in MODEL_EXT else "audio" if ext in AUDIO_EXT else "video" if ext in VIDEO_EXT else "image"
         meta = {"id": gid, "file": dest.name, "kind": kind, "template": job.template, "model": job.title, "prompt": job.prompt,
                 "params": job.params, "created": time.time(), "source": job.source, "job": job.id, **extra}
+        if job.inputs:
+            meta["inputs"] = job.inputs
         (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta))
         return meta
 
@@ -385,6 +444,8 @@ class Generator:
                         "prompt": job.prompt, "params": job.params, "created": time.time(), "source": job.source,
                         "job": job.id,
                     }
+                    if job.inputs:
+                        meta["inputs"] = job.inputs
                     w, hgt = _dims(dest)
                     if w:
                         meta["width"], meta["height"] = w, hgt
@@ -495,6 +556,16 @@ def gallery_delete(gid: str) -> bool:
     (config.GALLERY_DIR / meta["file"]).unlink(missing_ok=True)
     (config.GALLERY_DIR / f"{gid}.json").unlink(missing_ok=True)
     return True
+
+
+def _input_ref(p: Path) -> str:
+    """How a result remembers a picture it was made from: its gallery id, or the upload's address."""
+    p = Path(p)
+    if p.parent.resolve() == config.GALLERY_DIR.resolve():
+        return p.stem
+    if p.parent.resolve() == config.UPLOADS_DIR.resolve():
+        return f"/media/uploads/{p.name}"
+    return str(p.name)
 
 
 def media_path(ref: str) -> Path | None:

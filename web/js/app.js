@@ -5,6 +5,7 @@ import {
 import { Glass, IconButton, Toasts, Ring, ConfirmHost, Segmented, ask } from './components.js';
 import { setGlassLevel } from './glass.js';
 import { Lightbox } from './media.js';
+import { Welcome } from './welcome.js';
 
 // views are loaded lazily so a bug in one never blanks the whole app
 const media = () => import('./studio.js').then((m) => m.MediaView);
@@ -255,6 +256,19 @@ async function refreshAll() {
   refreshModels();
 }
 
+// first run (and Settings → Scan my computer): the hardware scan and suggested models
+function WelcomeHost() {
+  const settings = useStore((s) => s.settings);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const on = () => setOpen(true);
+    window.addEventListener('open-welcome', on);
+    return () => window.removeEventListener('open-welcome', on);
+  }, []);
+  useEffect(() => { if (settings && !settings.welcomed) setOpen(true); }, [!!settings]);
+  return html`<${Welcome} open=${open} onClose=${() => setOpen(false)} />`;
+}
+
 function App() {
   const [route, setRoute] = useState(parseRoute());
   const sidebar = useStore((s) => s.sidebar);
@@ -345,6 +359,7 @@ function App() {
       </main>
     </div>
     <${Lightbox} />
+    <${WelcomeHost} />
     <${Toasts} />
     <${ConfirmHost} />`;
 }

@@ -54,7 +54,8 @@ RECOMMENDED = [
     "audio_stable_audio_3_small_sfx", "audio_stable_audio_3_medium",
     "image_z_image_turbo_int8", "image_qwen_image_2_1_t2i", "image_krea2_turbo_t2i_int8",
     "image_flux2_klein_text_to_image", "image_flux2_klein_image_edit_4b_distilled",
-    "image_qwen_image_2_1_image_edit", "video_wan2_2_5B_ti2v", "video_ltx2_3_t2v", "video_ltx2_3_i2v",
+    "image_moss_image_t2i", "video_minimax_h3_t2v", "video_minimax_h3_i2v", "3d_trellis2_image_to_model",
+    "image_qwen_image_2_1_image_edit", "video_ltx2_5_t2v", "video_ltx2_5_i2v", "video_ltx2_3_t2v", "video_ltx2_3_i2v",
     "video_fastvideo_fasth3_t2v", "video_fastvideo_fasth3_i2v", "utility_seedvr2_3b_int8_upscale_image",
     "utility_birefnet_remove_background",
 ]
@@ -231,6 +232,9 @@ class Catalog:
         from . import sfx  # MOSS-SoundEffect runs outside ComfyUI but is offered like any Sound model
         if sfx.installed():
             self.entries[sfx.ID] = sfx.catalog_entry()
+        from . import hi3d  # so does the Hi3D refiner (its own Python environment)
+        if hi3d.installed():
+            self.entries[hi3d.ID] = hi3d.catalog_entry()
         self._sig = sig
 
     def _add(self, tid: str, wf: dict, oi: dict, meta: dict, kind_hint: str | None, overrides: dict | None = None):
