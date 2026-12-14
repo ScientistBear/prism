@@ -185,7 +185,7 @@ export function MediaMasonry({ items, render, keyOf = (m) => m.id, min = 240, ga
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const fit = () => setWidth(el.clientWidth);
+    const fit = () => { if (el.clientWidth > 0) setWidth(el.clientWidth); };  // 0 while its tab is hidden
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(el);

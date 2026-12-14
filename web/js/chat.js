@@ -2,7 +2,7 @@ import {
   html, useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect, useStore, store, api, toast, navigate, cls, Icon,
   fmtBytes, fmtTokens, copyText, useGlass, parseRoute,
 } from './lib.js';
-import { Glass, Button, IconButton, Popover, Toggle, Slider, Chip, Badge, Spinner, Modal, Ring, Segmented, EFFORTS } from './components.js';
+import { Glass, Button, IconButton, Popover, Toggle, Slider, Chip, Badge, Spinner, Modal, Ring, Segmented, EFFORTS, Info } from './components.js';
 import { Markdown } from './md.js';
 import { MediaGrid, openLightbox } from './media.js';
 import { refreshChats, refreshModels } from './app.js';
@@ -303,11 +303,11 @@ export function ChatSettings({ chat, update, model, mode }) {
         <${Chip} active=${tg[g.id] !== false} onClick=${() => set({ tool_groups: { ...tg, [g.id]: tg[g.id] === false } })}>${g.label}</${Chip}>`)}</div>`}
       ${model?.thinking && html`<${Toggle} label="Think before answering" hint="Slower, better on hard problems" checked=${cs.think ?? settings?.think ?? true} onChange=${(v) => set({ think: v })} />`}
       ${model?.effort && (cs.think ?? settings?.think ?? true) && html`<div class="field">
-        <span class="field-label">Thinking effort<small>High double-checks everything and can think for many minutes</small></span>
+        <span class="field-label">Thinking effort<${Info}>High double-checks everything and can think for many minutes</${Info}></span>
         <${Segmented} size="sm" value=${cs.think_effort || settings?.think_effort || 'medium'} onChange=${(v) => set({ think_effort: v })} options=${EFFORTS} /></div>`}
       <${Slider} label="Temperature" min=${0} max=${1.5} step=${0.05} value=${temp} format=${(v) => v.toFixed(2)}
         onInput=${setTemp} onChange=${(v) => set({ temperature: v })} />
-      <label class="field"><span class="field-label">System instructions<small>Added to Prism's own prompt for this chat</small></span>
+      <label class="field"><span class="field-label">System instructions<${Info}>Added to Prism's own prompt for this chat</${Info}></span>
         <textarea class="input" rows="4" value=${sys} placeholder="e.g. Answer like a senior engineer. Be terse."
           onInput=${(e) => setSys(e.target.value)} onBlur=${() => sys !== (cs.system || '') && set({ system: sys })} /></label>
       ${cs.auto_approve && html`<${Toggle} label="Commands run without asking" hint="You chose 'Always allow' in this chat" checked=${true} onChange=${() => set({ auto_approve: false })} />`}

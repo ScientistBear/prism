@@ -31,8 +31,8 @@
   --bg: #06070c;
   --bg-2: #0b0d16;
   --text: rgba(255, 255, 255, .93);
-  --text-2: rgba(235, 238, 255, .64);
-  --text-3: rgba(235, 238, 255, .40);
+  --text-2: rgba(235, 238, 255, .76);  /* easier to read on glass than the old .64 / .40 */
+  --text-3: rgba(235, 238, 255, .56);
   --line: rgba(255, 255, 255, .09);
   --line-2: rgba(255, 255, 255, .16);
   --tint: rgba(255, 255, 255, .055);
@@ -40,6 +40,7 @@
   --tint-3: rgba(255, 255, 255, .14);
   --glass-bg: rgba(22, 24, 38, .32);
   --glass-bg-strong: rgba(18, 20, 32, .62);
+  --menu-bg: rgba(16, 18, 29, .94);  /* menus: solid enough that the page behind can't be read through them */
   --rim-a: rgba(255, 255, 255, .55);
   --rim-b: rgba(255, 255, 255, .06);
   --shade: rgba(0, 0, 0, .55);
@@ -53,8 +54,8 @@
   --bg: #e9edf7;
   --bg-2: #f6f7fb;
   --text: rgba(12, 14, 26, .92);
-  --text-2: rgba(30, 34, 56, .66);
-  --text-3: rgba(30, 34, 56, .44);
+  --text-2: rgba(30, 34, 56, .78);
+  --text-3: rgba(30, 34, 56, .58);
   --line: rgba(20, 24, 50, .08);
   --line-2: rgba(20, 24, 50, .14);
   --tint: rgba(255, 255, 255, .42);
@@ -62,6 +63,7 @@
   --tint-3: rgba(255, 255, 255, .78);
   --glass-bg: rgba(255, 255, 255, .34);
   --glass-bg-strong: rgba(255, 255, 255, .72);
+  --menu-bg: rgba(255, 255, 255, .96);
   --rim-a: rgba(255, 255, 255, .95);
   --rim-b: rgba(255, 255, 255, .25);
   --shade: rgba(40, 50, 90, .22);
@@ -284,8 +286,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .input::placeholder, textarea::placeholder { color: var(--text-3); }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
-.field-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); display: flex; flex-direction: column; }
-.field-label small { font-weight: 400; color: var(--text-3); font-size: 12px; }
+.field-label { font-size: 13px; font-weight: 600; color: var(--text-2); display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; }
+.field-label small { font-weight: 450; color: var(--text-3); font-size: 12px; }
 .field-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
 .field-row > .field-label { flex: 1; }
 .field-row > :last-child { max-width: 340px; }
@@ -313,6 +315,7 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 0; cursor: pointer; }
 .toggle-row.disabled { opacity: .5; cursor: default; }
 .toggle-text { display: flex; flex-direction: column; font-weight: 550; font-size: 13.5px; }
+.toggle-text > span { display: inline-flex; align-items: center; gap: 6px; }
 .toggle-text small { font-weight: 400; color: var(--text-3); font-size: 12px; }
 .toggle { position: relative; width: 46px; height: 28px; border-radius: 99px; flex: none; background: var(--tint-2); box-shadow: inset 0 0 0 1px var(--line); transition: background .3s; }
 .toggle.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
@@ -373,14 +376,15 @@ textarea.input { resize: vertical; line-height: 1.5; }
 
 /* popovers, select, modals, toasts */
 .popover-root { position: relative; }
+/* open menus live in a layer on <body> above everything (see Popover in components.js) */
+.pop-layer { position: fixed; inset: 0; z-index: 160; pointer-events: none; }  /* above modals (100) and the lightbox (150) */
 .popover {
-  position: absolute; top: calc(100% + 8px); z-index: 60; border-radius: 20px; background: var(--glass-bg-strong);
-  max-height: min(70vh, 640px); overflow: auto; transform-origin: top left;
+  position: fixed; z-index: 90; pointer-events: auto; border-radius: 20px; background: var(--menu-bg); color: var(--text);
+  overflow: auto; overscroll-behavior: contain; transform-origin: top left; box-shadow: 0 24px 60px -18px rgba(0, 0, 0, .55), inset 0 0 0 1px var(--line);
   animation: popIn .42s var(--spring) both;
 }
-.pop-left { left: 0; }
-.pop-right { right: 0; transform-origin: top right; }
-.pop-up { top: auto; bottom: calc(100% + 8px); transform-origin: bottom left; }
+.pop-right { transform-origin: top right; }
+.pop-up { transform-origin: bottom left; }
 @keyframes popIn { from { opacity: 0; transform: translateY(-6px) scale(.94); filter: blur(4px); } }
 .pop-pad { padding: 16px 18px; }
 .pop-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; margin-bottom: 4px; }
@@ -427,6 +431,9 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .empty-body { max-width: 420px; font-size: 13.5px; }
 
 .view-loading { flex: 1; display: grid; place-items: center; }
+/* a tab you've left: kept as it was but not drawn (content-visibility keeps its scroll and layout) */
+.view-slot { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.view-slot.off { position: absolute; inset: 0; visibility: hidden; pointer-events: none; content-visibility: hidden; }
 .view-error { padding: 30px; }
 .view-error { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .view-error h3, .view-error p { margin: 0; }
@@ -1144,3 +1151,10 @@ a.rail-meter:hover { background: var(--tint); }
 /* a choice that spans the form (Sound: Effect / One-shot / Instrument / Music) */
 .segmented.fill { display: flex; width: 100%; }
 .segmented.fill .seg-btn { flex: 1 1 0; min-width: 0; justify-content: center; padding: 0 6px; }
+
+/* (i) beside a label: the explanation opens on hover or tap */
+.info-wrap { display: inline-flex; vertical-align: middle; }
+.info-btn { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--text-3); transition: color .15s, background .15s; }
+.info-btn:hover, .info-btn[aria-expanded="true"] { color: var(--accent); background: var(--tint-2); }
+.info-pop { border-radius: 14px; }
+.info-text { padding: 10px 13px; font-size: 13px; font-weight: 450; line-height: 1.45; color: var(--text); }

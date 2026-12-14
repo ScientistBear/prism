@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useRef, useLayoutEffect, useGlass, useStore, store, cls, Icon, trackLight } from './lib.js';
+import { html, render, useState, useEffect, useRef, useLayoutEffect, useGlass, useStore, store, cls, Icon, trackLight } from './lib.js';
 
 // A floating glass surface with real refraction.
 export function Glass({ as = 'div', class: c, children, bezel, strength, blur, light, style, ...rest }) {
@@ -61,9 +61,25 @@ export function Segmented({ options, value, onChange, class: c, size = 'md' }) {
   </div>`;
 }
 
+// A small (i) beside a label: point at it (or tap it) to read what the setting does, instead of a
+// line of small print under every control.
+export function Info({ children, text }) {
+  const [open, setOpen] = useState(false);
+  const content = text ?? children;
+  if (!content || (Array.isArray(content) && !content.filter(Boolean).length)) return null;
+  const mouse = (e) => e.pointerType === 'mouse';
+  return html`<span class="info-wrap" onPointerEnter=${(e) => mouse(e) && setOpen(true)} onPointerLeave=${(e) => mouse(e) && setOpen(false)}>
+    <${Popover} open=${open} onOpenChange=${setOpen} width=${290} class="info-pop" trigger=${({ toggle }) => html`
+      <button type="button" class="info-btn" aria-label="What is this?" aria-expanded=${open}
+        onClick=${(e) => { e.preventDefault(); e.stopPropagation(); toggle(); }}><${Icon} name="info" size=${14} /></button>`}>
+      <div class="info-text">${content}</div>
+    </${Popover}>
+  </span>`;
+}
+
 export function Toggle({ checked, onChange, label, hint, disabled }) {
   return html`<label class=${cls('toggle-row', disabled && 'disabled')}>
-    <span class="toggle-text"><span>${label}</span>${hint && html`<small>${hint}</small>`}</span>
+    <span class="toggle-text"><span>${label}<${Info}>${hint}</${Info}></span></span>
     <button type="button" role="switch" aria-checked=${!!checked} class=${cls('toggle', checked && 'on')} disabled=${disabled}
       onClick=${() => !disabled && onChange(!checked)}><span class="knob" /></button>
   </label>`;
@@ -102,30 +118,72 @@ export function Slider({ value, min, max, step = 1, onInput, onChange, format, l
 
 export function Field({ label, hint, children, row }) {
   return html`<label class=${cls('field', row && 'field-row')}>
-    <span class="field-label">${label}${hint && html`<small>${hint}</small>`}</span>
+    <span class="field-label">${label}<${Info}>${hint}</${Info}></span>
     ${children}
   </label>`;
 }
 
 // Popover anchored to its trigger; closes on outside click / Escape.
+// The open panel is drawn in its own layer on <body>, not inside the page: rows that animate in get a
+// layer of their own, and a menu inside one was covered by the rows below it (which then took the clicks).
 export function Popover({ trigger, children, align = 'left', width, open: ctrlOpen, onOpenChange, class: c, up }) {
   const [openState, setOpenState] = useState(false);
   const open = ctrlOpen ?? openState;
   const setOpen = (v) => { onOpenChange ? onOpenChange(v) : setOpenState(v); };
   const root = useRef();
+  const layer = useRef(null);
+  const [pos, setPos] = useState(null);
+  const place = () => {
+    const r = root.current?.getBoundingClientRect();
+    if (!r) return;
+    const vw = window.innerWidth, vh = window.innerHeight, gap = 8, edge = 10;
+    const below = vh - r.bottom - gap - edge, above = r.top - gap - edge;
+    const goUp = up || (below < 220 && above > below);
+    const w = width ? Math.min(width, vw - 2 * edge) : null;
+    const p = { maxHeight: Math.max(160, Math.min(640, (goUp ? above : below))), up: goUp };
+    if (align === 'right') p.right = Math.max(edge, vw - r.right);
+    else p.left = Math.max(edge, Math.min(r.left, vw - (w || 240) - edge));
+    if (goUp) p.bottom = vh - r.top + gap; else p.top = r.bottom + gap;
+    if (w) p.width = w;
+    setPos(p);
+  };
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+    const on = () => place();
+    window.addEventListener('resize', on);
+    document.addEventListener('scroll', on, true);
+    return () => { window.removeEventListener('resize', on); document.removeEventListener('scroll', on, true); };
+  }, [open]);
   useEffect(() => {
     if (!open) return;
-    const onDown = (e) => { if (root.current && !root.current.contains(e.target)) setOpen(false); };
+    const inside = (t) => (root.current && root.current.contains(t)) || (layer.current && layer.current.contains(t));
+    const onDown = (e) => { if (!inside(e.target)) setOpen(false); };
     const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
     setTimeout(() => document.addEventListener('pointerdown', onDown), 0);
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open]);
-  return html`<div class="popover-root" ref=${root}>
-    ${trigger({ open, toggle: () => setOpen(!open), close: () => setOpen(false) })}
-    ${open && html`<${Glass} class=${cls('popover', `pop-${align}`, up && 'pop-up', c)} style=${width ? `width:${width}px` : ''} bezel=${18} strength=${1.1}>
+  // draw (or clear) the panel in its layer after every render, so its contents stay current
+  useLayoutEffect(() => {
+    if (!open || !pos) {
+      if (layer.current) { render(null, layer.current); layer.current.remove(); layer.current = null; }
+      return;
+    }
+    if (!layer.current) {
+      layer.current = document.createElement('div');
+      layer.current.className = 'pop-layer';
+      document.body.appendChild(layer.current);
+    }
+    const px = (v) => (v == null ? '' : `${Math.round(v)}px`);
+    const style = `top:${px(pos.top)};bottom:${px(pos.bottom)};left:${px(pos.left)};right:${px(pos.right)};width:${px(pos.width)};max-height:${px(pos.maxHeight)}`;
+    render(html`<${Glass} class=${cls('popover', `pop-${align}`, pos.up && 'pop-up', c)} style=${style} bezel=${18} strength=${1.1}>
       ${typeof children === 'function' ? children({ close: () => setOpen(false) }) : children}
-    </${Glass}>`}
+    </${Glass}>`, layer.current);
+  });
+  useEffect(() => () => { if (layer.current) { render(null, layer.current); layer.current.remove(); layer.current = null; } }, []);
+  return html`<div class=${cls('popover-root', open && 'open')} ref=${root}>
+    ${trigger({ open, toggle: () => setOpen(!open), close: () => setOpen(false) })}
   </div>`;
 }
 

@@ -1,5 +1,5 @@
 import { html, useState, useEffect, useStore, store, api, navigate, cls, Icon, toast, fmtBytes } from './lib.js';
-import { Glass, Button, IconButton, Segmented, Slider, Toggle, Select, Progress, Empty, Chip, Modal, Spinner, ask } from './components.js';
+import { Glass, Button, IconButton, Segmented, Slider, Toggle, Select, Progress, Empty, Chip, Modal, Spinner, ask, Info } from './components.js';
 import { MediaItem, MediaMasonry, openLightbox, mediaUrl } from './media.js';
 
 const ASPECTS = [['1:1', 1, 1], ['4:5', 4, 5], ['3:4', 3, 4], ['2:3', 2, 3], ['9:16', 9, 16], ['16:9', 16, 9], ['3:2', 3, 2], ['4:3', 4, 3], ['21:9', 21, 9]];
@@ -137,9 +137,9 @@ function SpeechForm({ onDone }) {
     { value: DESCRIBE, label: 'Describe a new voice…', hint: 'Voice design' },
   ];
   return html`<div class="speech-form">
-    ${installed.length > 1 && html`<div class="field"><span class="field-label">Model<small>${MODEL_HINT[cur.id] || ''}</small></span>
+    ${installed.length > 1 && html`<div class="field"><span class="field-label">Model<${Info}>${MODEL_HINT[cur.id] || ''}</${Info}></span>
       <${Segmented} size="sm" value=${cur.id} onChange=${setModel} options=${installed.map((m) => ({ value: m.id, label: m.model }))} /></div>`}
-    <label class="field"><span class="field-label">What to say<small>${cur.events ? 'English or Chinese · add (laugh), (sigh), (cough), (clears throat) where you want them' : 'Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish or Italian'}</small></span>
+    <label class="field"><span class="field-label">What to say<${Info}>${cur.events ? 'English or Chinese · add (laugh), (sigh), (cough), (clears throat) where you want them' : 'Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish or Italian'}</${Info}></span>
       <textarea class="input prompt-box" rows="6" value=${text} onInput=${(e) => setText(e.target.value)}
         placeholder=${cur.events ? '(clears throat) Good evening, and welcome to the show. Tonight we have something special for you.' : 'Good evening, and welcome to the show. Tonight we have something special for you.'} /></label>
     <div class="field"><span class="field-label">Voice</span>
@@ -150,13 +150,13 @@ function SpeechForm({ onDone }) {
       </div>
       ${v && html`<small class="voice-desc">${v.kind === 'cloned' ? (v.ref_text ? `Cloned from: “${v.ref_text}”` : 'Cloned from a recording without its words, so only Qwen3-TTS can use it.')
         : v.kind === 'speaker' ? v.description : v.instruction}</small>`}</div>
-    ${vid === DESCRIBE && html`<label class="field"><span class="field-label">Describe the voice<small>Age, gender, tone, accent, pace</small></span>
+    ${vid === DESCRIBE && html`<label class="field"><span class="field-label">Describe the voice<${Info}>Age, gender, tone, accent, pace</${Info}></span>
       <textarea class="input" rows="3" value=${describe} onInput=${(e) => setDescribe(e.target.value)} placeholder="A cheerful older woman with a soft Scottish accent and a gentle, unhurried way of speaking." /></label>`}
-    <label class="field"><span class="field-label">How to say it<small>${noDirection ? `${cur.model} speaks a cloned voice as recorded; switch model to direct it` : 'Optional: emotion, pace, delivery'}</small></span>
+    <label class="field"><span class="field-label">How to say it<${Info}>${noDirection ? `${cur.model} speaks a cloned voice as recorded; switch model to direct it` : 'Optional: emotion, pace, delivery'}</${Info}></span>
       <input class="input" value=${noDirection ? '' : direction} disabled=${noDirection} onInput=${(e) => setDirection(e.target.value)} placeholder=${noDirection ? 'Not available for this voice' : 'Excited and a little out of breath'} /></label>
-    ${qwen && html`<div class="field"><span class="field-label">Language<small>Auto works it out from the text</small></span>
+    ${qwen && html`<div class="field"><span class="field-label">Language<${Info}>Auto works it out from the text</${Info}></span>
       <${Select} value=${language} width=${200} options=${cur.languages.map((l) => ({ value: l, label: l }))} onChange=${setLanguage} /></div>`}
-    <label class="field"><span class="field-label">Seed<small>Empty = 42; change it for a different take</small></span>
+    <label class="field"><span class="field-label">Seed<${Info}>Empty = 42; change it for a different take</${Info}></span>
       <div style="display:flex;gap:6px"><input class="input" value=${seed} placeholder="42" onInput=${(e) => setSeed(e.target.value.replace(/\D/g, ''))} />
       <${IconButton} icon="shuffle" title="Random seed" onClick=${() => setSeed(String(Math.floor(Math.random() * 100000)))} /></div></label>
     <div class="speech-foot">
@@ -190,7 +190,7 @@ function CloneVoice({ open, onClose, onSaved, wordsOptional }) {
       <${Button} variant="primary" icon="user" loading=${busy} onClick=${save}>Save voice</${Button}>`}>
     <p class="desc">A clean recording of 5 to 20 seconds of one person speaking, with no music or background noise${wordsOptional ? '' : ', and the exact words they say'}. Only clone voices you have permission to use.</p>
     <label class="field"><span class="field-label">Name</span><input class="input" value=${name} onInput=${(e) => setName(e.target.value)} placeholder="Me, reading" /></label>
-    <label class="field"><span class="field-label">Recording<small>WAV, MP3, FLAC or OGG</small></span>
+    <label class="field"><span class="field-label">Recording<${Info}>WAV, MP3, FLAC or OGG</${Info}></span>
       <input class="input" type="file" accept="audio/*" onChange=${(e) => setFile(e.target.files[0] || null)} /></label>
     <label class="field"><span class="field-label">Exact words in the recording${wordsOptional ? ' (optional)' : ''}
       ${wordsOptional && html`<small>With them, both models can use the voice and the copy is closer. Without them, only Qwen3-TTS can, from the sound of the voice alone.</small>`}</span>
@@ -400,14 +400,14 @@ export function MediaView({ route }) {
               <${Segmented} size="sm" class="fill" value=${category} onChange=${pickCategory}
                 options=${[...(entry.params.category?.options || KIND_ORDER)].sort((a, b) => (KIND_ORDER.indexOf(a) + 1 || 99) - (KIND_ORDER.indexOf(b) + 1 || 99))
                   .map((o) => ({ value: o, label: SOUND_KINDS[o]?.[0] || o }))} /></div>`}
-            ${entry.params.prompt && html`<label class="field"><span class="field-label">${promptLabel}<small class="kbd-hint">Ctrl Enter to ${goLabel.toLowerCase()}</small></span>
+            ${entry.params.prompt && html`<label class="field"><span class="field-label">${promptLabel}<${Info}>Ctrl Enter to ${goLabel.toLowerCase()}</${Info}></span>
               <textarea class="input prompt-box" value=${prompt} placeholder=${placeholder}
                 onInput=${(e) => setPrompt(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); }} /></label>`}
-            ${entry.params.negative_prompt && html`<label class="field"><span class="field-label">Avoid<small>Negative prompt, ignored by distilled models</small></span>
+            ${entry.params.negative_prompt && html`<label class="field"><span class="field-label">Avoid<${Info}>Negative prompt, ignored by distilled models</${Info}></span>
               <input class="input" value=${neg} onInput=${(e) => setNeg(e.target.value)} placeholder=${isAudio ? 'low quality, distortion, background noise' : 'blurry, text, watermark'} /></label>`}
             ${reprompt != null && entry.params.reprompt && html`<${Toggle} label=${mode === 'edit' ? 'Improve my instruction' : 'Improve my description'}
               hint=${mode === 'edit' ? 'A Qwen model rewrites it in the detail this model was trained on (about 20 s more). If an edit misses part of what you asked, try it off.' : 'A small Qwen model turns a short idea into a detailed prompt first (a few seconds more)'} checked=${reprompt} onChange=${setReprompt} />`}
-            ${size && entry.kind === 'video' && html`<div class="field"><span class="field-label">Resolution <small>Higher looks sharper and takes longer</small></span>
+            ${size && entry.kind === 'video' && html`<div class="field"><span class="field-label">Resolution <${Info}>Higher looks sharper and takes longer</${Info}></span>
               <${Segmented} size="sm" value=${res} onChange=${setRes} options=${RESOLUTIONS} /></div>`}
             ${size && html`<div class="field"><span class="field-label">Shape <small>${size.w} × ${size.h}</small></span>
               <div class="aspects">${ASPECTS.map(([k, a, b]) => html`<button class=${cls('aspect', aspect === k && 'on')} onClick=${() => setAspect(k)}>
@@ -422,7 +422,7 @@ export function MediaView({ route }) {
             ${cfg != null && html`<${Slider} label="Guidance (CFG)" min=${0} max=${cfgMax} step=${0.1} value=${cfg} format=${(v) => Number(v).toFixed(1)} onInput=${setCfg}
               edit=${{ min: 0, max: 30, step: 0.1 }} />`}
             <div class="row2">
-              <label class="field"><span class="field-label">Seed<small>Empty = random</small></span>
+              <label class="field"><span class="field-label">Seed<${Info}>Empty = random</${Info}></span>
                 <div style="display:flex;gap:6px"><input class="input" value=${seed} placeholder="random" onInput=${(e) => setSeed(e.target.value.replace(/\D/g, ''))} />
                 <${IconButton} icon="shuffle" title="Random seed" onClick=${() => setSeed(String(Math.floor(Math.random() * 2 ** 40)))} /></div></label>
               ${mode !== '3d' && html`<label class="field"><span class="field-label">Batch</span>

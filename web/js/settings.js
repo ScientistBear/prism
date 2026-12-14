@@ -1,5 +1,5 @@
-import { html, useState, useEffect, useStore, store, api, cls, Icon, toast, copyText, fmtTokens, fmtBytes } from './lib.js';
-import { Glass, Button, IconButton, Toggle, Slider, Select, Segmented, Field, Progress, Spinner, EFFORTS, ask, Masonry } from './components.js';
+import { html, useState, useEffect, useRef, useStore, store, api, cls, Icon, toast, copyText, fmtTokens, fmtBytes } from './lib.js';
+import { Glass, Button, IconButton, Toggle, Slider, Select, Segmented, Field, Progress, Spinner, EFFORTS, ask, Masonry, Info } from './components.js';
 import { applyAppearance, refreshModels, refreshChats } from './app.js';
 import { DlStatus } from './models.js';
 
@@ -154,7 +154,7 @@ function RemotePanel() {
   </${Glass}>`;
 }
 
-export function SettingsView() {
+export function SettingsView({ active = true }) {
   const s = useStore((x) => x.settings);
   const status = useStore((x) => x.status);
   const models = useStore((x) => x.models);
@@ -167,9 +167,11 @@ export function SettingsView() {
   useEffect(() => {
     loadSpeech(); refreshStatus(); refreshSystem(); refreshChats();
     // what's running changes without events: keep it fresh while Settings is open
-    const t = setInterval(() => { refreshStatus(); refreshChats(); loadSpeech(); }, 5000);
+    const t = setInterval(() => { if (activeRef.current) { refreshStatus(); refreshChats(); loadSpeech(); } }, 5000);
     return () => clearInterval(t);
   }, []);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const voices = speech?.voices || [];
   const speechModels = (speech?.models || []).filter((m) => m.installed);
   const [mem, setMem] = useState([]);
@@ -210,7 +212,7 @@ export function SettingsView() {
           ${ACCENTS.map((c) => html`<button class=${cls('swatch', ap.accent === c && 'on')} style=${`background:${c};color:${c}`} onClick=${() => setAp({ accent: c })} />`)}
           <label class="swatch" style=${`background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);cursor:pointer`} title="Custom colour"><input type="color" hidden value=${ap.accent} onChange=${(e) => setAp({ accent: e.target.value })} /></label>
         </div></div>
-        <div class="field"><span class="field-label">Wallpaper<small>Or open any image in the Gallery and choose “Wallpaper”</small></span><div class="wallpapers">
+        <div class="field"><span class="field-label">Wallpaper<${Info}>Or open any image in the Gallery and choose “Wallpaper”</${Info}></span><div class="wallpapers">
           ${WALLS.map((w) => html`<button class=${cls('wp', ap.wallpaper === w.id && 'on')} style=${`background:${w.css}`} title=${w.label} onClick=${() => setAp({ wallpaper: w.id })} />`)}
           ${gallery.slice(0, 5).map((g) => { const u = `/media/gallery/${g.file}`; return html`<button class=${cls('wp', ap.wallpaper === u && 'on')} style=${`background-image:url('${u}')`} onClick=${() => setAp({ wallpaper: u })} />`; })}
         </div></div>
@@ -227,14 +229,14 @@ export function SettingsView() {
         <${Slider} label="Temperature" min=${0} max=${1.5} step=${0.05} value=${s.temperature} format=${(v) => v.toFixed(2)} onInput=${(v) => store.set({ settings: { ...s, temperature: v } })} onChange=${(v) => save({ temperature: v })} />
         <${Toggle} label="Thinking" hint="Let reasoning models think before they answer" checked=${s.think} onChange=${(v) => save({ think: v })} />
         ${s.think && html`<div class="field field-row">
-          <span class="field-label">Thinking effort<small>For models that support it, like Qwen3.8 Flash. High double-checks everything and can think for many minutes.</small></span>
+          <span class="field-label">Thinking effort<${Info}>For models that support it, like Qwen3.8 Flash. High double-checks everything and can think for many minutes.</${Info}></span>
           <${Segmented} size="sm" value=${s.think_effort || 'medium'} onChange=${(v) => save({ think_effort: v })} options=${EFFORTS} /></div>`}
         <${Toggle} label="Auto-compact long conversations" hint="When the context window fills, trim old tool output, then have the model summarise the older part instead of forgetting it"
           checked=${s.auto_compact !== false} onChange=${(v) => save({ auto_compact: v })} />
         <${Field} label="Keep model loaded for" row><${Select} width=${180} value=${s.keep_alive} onChange=${(v) => save({ keep_alive: v })}
           options=${['5m', '15m', '1h', '4h', '-1'].map((v) => ({ value: v, label: v === '-1' ? 'Forever' : v }))} /></${Field}>
         <${Field} label="Max tool steps per reply" row><input class="input" type="number" min="1" max="100" value=${s.max_tool_rounds} style="width:90px" onChange=${(e) => save({ max_tool_rounds: Number(e.target.value) })} /></${Field}>
-        <label class="field"><span class="field-label">Global instructions<small>Added to every conversation</small></span>
+        <label class="field"><span class="field-label">Global instructions<${Info}>Added to every conversation</${Info}></span>
           <textarea class="input" rows="3" value=${s.system_prompt} onBlur=${(e) => save({ system_prompt: e.target.value })} placeholder="e.g. I'm a software engineer in Berlin. Use metric units." /></label>
       </${Glass}>
 
@@ -244,7 +246,7 @@ export function SettingsView() {
           <${Segmented} size="sm" value=${s.shell_approval} onChange=${(v) => save({ shell_approval: v })} options=${[{ value: 'ask', label: 'Ask me' }, { value: 'auto', label: 'Just run' }]} /></${Field}>
         <${Field} label="Python sandbox" row>
           <${Segmented} size="sm" value=${s.python_approval} onChange=${(v) => save({ python_approval: v })} options=${[{ value: 'ask', label: 'Ask me' }, { value: 'auto', label: 'Just run' }]} /></${Field}>
-        <label class="field"><span class="field-label">SearXNG URL<small>Optional. Web search uses DuckDuckGo and others by default.</small></span>
+        <label class="field"><span class="field-label">SearXNG URL<${Info}>Optional. Web search uses DuckDuckGo and others by default.</${Info}></span>
           <input class="input" value=${s.searxng_url} placeholder="http://localhost:8080" onBlur=${(e) => save({ searxng_url: e.target.value.trim() })} /></label>
         <label class="field"><span class="field-label">Default project folder</span>
           <input class="input" value=${s.workspace} onBlur=${(e) => save({ workspace: e.target.value.trim() })} /></label>
@@ -258,7 +260,7 @@ export function SettingsView() {
         ${voices.length > 0 && html`<${Field} label="Default voice" hint=${speechModels.length > 1 ? 'Voices marked Qwen3-TTS always speak with Qwen3-TTS' : `${speech.model}: Read aloud in Chat, and speech Chat makes for you`}><${Select} value=${s.tts_voice || voices[0].id} options=${voices.map((v) => ({ value: v.id, label: v.name, hint: v.kind === 'speaker' ? 'Qwen3-TTS' : v.builtin ? 'Built-in' : v.ref_text ? 'Your voice' : 'Your voice · Qwen3-TTS only' }))} onChange=${(v) => save({ tts_voice: v })} /></${Field}>`}
         <${Toggle} label="Smart VRAM swapping" hint="Unload the chat model before generating images and video, and the reverse. Needed on cards under 24 GB." checked=${s.smart_vram} onChange=${(v) => save({ smart_vram: v })} />
         <${Field} label="Parallel connections per download" row><input class="input" type="number" min="1" max="16" value=${s.download_connections} style="width:90px" onChange=${(e) => save({ download_connections: Number(e.target.value) })} /></${Field}>
-        <label class="field"><span class="field-label">Hugging Face token<small>${s.hf_token_set ? 'A token is saved. Enter a new one to replace it.' : 'Only needed for gated models'}</small></span>
+        <label class="field"><span class="field-label">Hugging Face token<${Info}>${s.hf_token_set ? 'A token is saved. Enter a new one to replace it.' : 'Only needed for gated models'}</${Info}></span>
           <div style="display:flex;gap:6px"><input class="input" type="password" value=${tok} placeholder="hf_…" onInput=${(e) => setTok(e.target.value)} />
           <${Button} disabled=${!tok} onClick=${async () => { await save({ hf_token: tok }); setTok(''); toast('Token saved', 'ok'); }}>Save</${Button}></div></label>
       </${Glass}>

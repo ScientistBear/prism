@@ -220,21 +220,31 @@ function ViewBoundary({ viewKey, children }) {
   return children;
 }
 
+// Every tab you open stays alive, hidden while you're elsewhere, so it's just as you left it when you come
+// back: what you typed, the settings you picked, where you'd scrolled, what was playing.
 function ViewHost({ route }) {
-  const [loaded, setLoaded] = useState(null); // { view, Comp } — never render one view's component with another view's route
+  const [comps, setComps] = useState({});        // view -> component, once loaded
+  const [kept, setKept] = useState([]);           // views opened so far, in the order first opened
+  const routes = useRef({});                      // the route each view last had
   const [err, setErr] = useState(null);
   const view = views[route.view] ? route.view : 'chat';
+  routes.current[view] = route;
   useEffect(() => {
     let alive = true;
     setErr(null);
-    views[view]().then((C) => alive && setLoaded({ view, Comp: C })).catch((e) => { console.error(e); alive && setErr(e); });
+    if (!kept.includes(view)) setKept((k) => [...k, view]);
+    if (!comps[view]) views[view]().then((C) => alive && setComps((c) => ({ ...c, [view]: C }))).catch((e) => { console.error(e); alive && setErr(e); });
     return () => { alive = false; };
   }, [view]);
   if (err) return html`<div class="view-error"><h3>This view failed to load</h3><pre>${String(err.stack || err)}</pre></div>`;
-  if (!loaded || loaded.view !== view) return html`<div class="view-loading"><span class="spinner" /></div>`;
-  const Comp = loaded.Comp;
-  const key = view + ':' + (view === 'chat' || view === 'code' ? route.id : '');
-  return html`<${ViewBoundary} viewKey=${location.hash}><${Comp} key=${key} id=${route.id} route=${route} /></${ViewBoundary}>`;
+  return html`${!comps[view] && html`<div class="view-loading"><span class="spinner" /></div>`}
+    ${kept.filter((v) => comps[v]).map((v) => {
+      const C = comps[v], r = routes.current[v], on = v === view;
+      const key = v + ':' + (v === 'chat' || v === 'code' ? r.id : '');
+      return html`<div key=${v} class=${cls('view-slot', !on && 'off')} aria-hidden=${!on}>
+        <${ViewBoundary} viewKey=${v + (on ? location.hash : '')}><${C} key=${key} id=${r.id} route=${r} active=${on} /></${ViewBoundary}>
+      </div>`;
+    })}`;
 }
 
 async function refreshAll() {
