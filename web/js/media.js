@@ -2,6 +2,8 @@ import { html, useState, useEffect, useRef, useLayoutEffect, useStore, cls, Icon
 import { Glass, IconButton, Button, ask } from './components.js';
 
 export const mediaUrl = (m) => m.url || `/media/gallery/${m.file}`;
+// grids show a small copy (the lightbox and downloads keep the original)
+export const thumbUrl = (m, w = 640) => (m.url || !/\.(png|jpe?g|webp)$/i.test(m.file || '') ? mediaUrl(m) : `/media/thumb/${m.file}?w=${w}`);
 
 // where each kind of picture is made, and the gallery kind it lands as
 export const KIND_VIEW = { image: 'image', video: 'video', '3d': '3d', audio: 'speech' };
@@ -151,7 +153,8 @@ export function MediaItem({ m, onOpen, compact, caption }) {
     </div>`;
   }
   return html`<div class=${cls('media-item', compact && 'compact')} onClick=${open} style=${ar ? `--ar:${ar}` : ''}>
-    <img src=${url} loading="lazy" alt=${m.prompt || m.name || ''} onLoad=${(e) => e.target.classList.add('loaded')} onError=${() => setBroken(true)} />${cap}
+    <img src=${thumbUrl(m, Math.round(640 * Math.min(2, window.devicePixelRatio || 1)))} loading="lazy" decoding="async" alt=${m.prompt || m.name || ''}
+      onLoad=${(e) => e.target.classList.add('loaded')} onError=${() => setBroken(true)} />${cap}
   </div>`;
 }
 

@@ -619,6 +619,30 @@ async def gallery_file(name: str):
     return FileResponse(p, headers={"Cache-Control": "max-age=31536000, immutable"})
 
 
+THUMBS = config.CACHE_DIR / "thumbs"
+
+
+@app.get("/media/thumb/{name}")
+async def gallery_thumb(name: str, w: int = 640):
+    """A small copy of a gallery picture for the grids: decoding the 1-4 MP originals made scrolling stutter."""
+    p = (config.GALLERY_DIR / name).resolve()
+    if p.parent != config.GALLERY_DIR.resolve() or not p.exists():
+        raise HTTPException(404)
+    if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        return FileResponse(p)
+    w = 384 if w <= 384 else 640 if w <= 640 else 960
+    THUMBS.mkdir(parents=True, exist_ok=True)
+    t = THUMBS / f"{p.stem}-{w}.webp"
+    if not t.exists() or t.stat().st_mtime < p.stat().st_mtime:
+        def make():
+            from PIL import Image
+            with Image.open(p) as im:
+                im.thumbnail((w, w * 3), Image.LANCZOS)
+                im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").save(t, "WEBP", quality=86, method=4)
+        await asyncio.to_thread(make)
+    return FileResponse(t, media_type="image/webp", headers={"Cache-Control": "max-age=31536000, immutable"})
+
+
 @app.get("/media/uploads/{name}")
 async def upload_file(name: str):
     p = (config.UPLOADS_DIR / name).resolve()

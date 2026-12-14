@@ -77,6 +77,7 @@ DEFAULTS: dict = {
         "wallpaper": "aurora",
         "glass": 1.0,
         "motion": True,
+        "drift": False,  # the moving background (costly: every glass panel redraws each frame)
     },
 }
 

@@ -218,7 +218,8 @@ export function SettingsView({ active = true }) {
         </div></div>
         <${Slider} label="Liquid glass" min=${0} max=${1.5} step=${0.05} value=${ap.glass ?? 1} format=${(v) => (v === 0 ? 'Off (frosted)' : `${Math.round(v * 100)}%`)}
           onInput=${(v) => applyAppearance({ ...ap, glass: v })} onChange=${(v) => setAp({ glass: v })} />
-        <${Toggle} label="Animations" hint="Springy motion, drifting background" checked=${ap.motion !== false} onChange=${(v) => setAp({ motion: v })} />
+        <${Toggle} label="Animations" hint="Springy motion when things open, move and appear" checked=${ap.motion !== false} onChange=${(v) => setAp({ motion: v })} />
+        <${Toggle} label="Moving background" hint="Slowly drifting colours behind the glass. Pretty, but the whole window redraws constantly, which can stutter on a busy graphics card. It pauses while a model is working." checked=${ap.drift === true} disabled=${ap.motion === false} onChange=${(v) => setAp({ drift: v })} />
       </${Glass}>
 
       <${Glass} class="panel" bezel=${20}>

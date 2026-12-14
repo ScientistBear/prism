@@ -41,6 +41,8 @@ export function applyAppearance(a) {
   const theme = a.theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : (a.theme || 'dark');
   root.dataset.theme = theme;
   root.dataset.motion = a.motion === false ? 'off' : 'on';
+  // the drifting background makes every glass panel redraw each frame: off unless you ask for it
+  root.dataset.drift = a.drift === true && a.motion !== false ? 'on' : 'off';
   if (a.accent) root.style.setProperty('--accent', a.accent);
   setGlassLevel(a.glass ?? 1);
   const wp = a.wallpaper || 'aurora';
@@ -306,12 +308,19 @@ function App() {
       store.set({ genJobs: [j, ...list].sort((a, b) => b.created - a.created).slice(0, 60) });
       if (j.status === 'done') window.dispatchEvent(new CustomEvent('gallery-changed'));
     });
+    // while a model works, the background holds still (it would make every glass panel redraw each frame)
+    const offBusy = store.sub(() => {
+      const st = store.get();
+      const busy = st.genJobs.some((j) => j.status === 'running' || j.status === 'queued') || st.chats.some((c) => c.running);
+      const v = busy ? 'on' : 'off';
+      if (document.documentElement.dataset.busy !== v) document.documentElement.dataset.busy = v;
+    });
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); navigate(`#/${parseRoute().view === 'code' ? 'code' : 'chat'}`); }
       if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); store.set({ sidebar: !store.get().sidebar }); }
     };
     document.addEventListener('keydown', onKey);
-    return () => { clearTimeout(t1); clearInterval(t2); off1(); off2(); document.removeEventListener('keydown', onKey); };
+    return () => { clearTimeout(t1); clearInterval(t2); off1(); off2(); offBusy(); document.removeEventListener('keydown', onKey); };
   }, []);
   const stopped = useStore((s) => s.stopped);
   if (stopped) {
