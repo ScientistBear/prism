@@ -564,8 +564,9 @@ async def generate(req: Request):
     images = [p for p in images if p]
     values = {k: body.get(k) for k in ("prompt", "negative_prompt", "width", "height", "seed", "steps", "cfg", "seconds", "fps", "length", "turbo",
                                        "category", "reprompt", "detail", "faces", "texture_size", "uv_method", "resolution",
-                                       "remove_background", "model3d")}
-    count = max(1, min(int(body.get("count") or 1), 8))
+                                       "remove_background", "model3d", "endless")}
+    values["videos"] = [str(p) for p in (media_path(r) for r in body.get("videos") or [] if r) if p]
+    count = 1 if values.get("endless") else max(1, min(int(body.get("count") or 1), 8))
     jobs = []
     for i in range(count):
         v = dict(values)

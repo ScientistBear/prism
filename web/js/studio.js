@@ -30,7 +30,7 @@ function sizeFor(entry, aspect, res) {
   return { w: Math.round(w / snap) * snap, h: Math.round(area / w / snap) * snap };
 }
 
-function Dropzone({ value, onChange, label }) {
+function Dropzone({ value, onChange, label, video }) {
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const up = async (files) => {
@@ -46,9 +46,9 @@ function Dropzone({ value, onChange, label }) {
   return html`<label class=${cls('dropzone', over && 'over')}
     onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)}
     onDrop=${(e) => { e.preventDefault(); setOver(false); up([...e.dataTransfer.files]); }}>
-    ${value ? html`<img src=${value.url} /><${IconButton} class="dz-clear" icon="x" title="Remove" onClick=${(e) => { e.preventDefault(); onChange(null); }} />`
-      : busy ? html`<span class="spinner" />` : html`<${Icon} name="upload" size=${22} /><span>${label}</span><small>Drop an image or click to choose</small>`}
-    <input type="file" accept="image/*" hidden onChange=${(e) => up([...e.target.files])} />
+    ${value ? html`${video ? html`<video src=${value.url} muted loop autoplay playsinline />` : html`<img src=${value.url} />`}<${IconButton} class="dz-clear" icon="x" title="Remove" onClick=${(e) => { e.preventDefault(); onChange(null); }} />`
+      : busy ? html`<span class="spinner" />` : html`<${Icon} name="upload" size=${22} /><span>${label}</span><small>${video ? 'Drop a video or click to choose' : 'Drop an image or click to choose'}</small>`}
+    <input type="file" accept=${video ? 'video/*' : 'image/*'} hidden onChange=${(e) => up([...e.target.files])} />
   </label>`;
 }
 
@@ -67,10 +67,12 @@ function JobCard({ j }) {
     <div class="job-info">
       <div class="row"><span class="job-stage">${j.status === 'error' ? 'Failed' : j.status === 'cancelled' ? 'Cancelled' : j.stage}</span>
         ${running && html`<span>${Math.round((j.progress || 0) * 100)}%</span>`}
-        ${running ? html`<${IconButton} icon="x" title="Cancel" size=${14} onClick=${() => api.post(`/api/generate/${j.id}/cancel`)} />`
+        ${running ? html`<${IconButton} icon="x" title=${j.params?.endless ? 'Stop (keeps what it has made)' : 'Cancel'} size=${14} onClick=${() => api.post(`/api/generate/${j.id}/cancel`)} />`
           : html`<${IconButton} icon="x" title="Dismiss" size=${14} onClick=${dismiss} />`}</div>
       ${running && html`<${Progress} value=${j.progress} indeterminate=${j.status === 'queued'} small />`}
       ${j.error && html`<div class="job-err">${j.error}</div>`}
+      ${running && j.results?.length > 0 && html`<button type="button" class="link job-watch" onClick=${() => openLightbox(j.results[0], [j.results[0]])}>
+        <${Icon} name="play" size=${13} />Watch so far · ${j.results[0].clips} clip${j.results[0].clips === 1 ? '' : 's'}${j.results[0].duration ? `, ${Math.round(j.results[0].duration)} s` : ''}</button>`}
       <small class="muted">${j.title}</small>
     </div>
   </div>`;
@@ -229,6 +231,8 @@ const TABS = {
     { value: 'enhance', label: 'Enhance', icon: 'sparkle', mode: 'tools', tasks: ['upscale', 'background', 'image-other'] }] },
   video: { label: 'Video', icon: 'film', gallery: 'video', modes: [
     { value: 'create', label: 'Create', icon: 'film', mode: 'video', tasks: ['t2v', 'i2v'] },
+    { value: 'edit', label: 'Edit', icon: 'wand', mode: 'vedit', tasks: ['vedit'], always: true, suggest: 'video_capybara_v0_1_video_edit' },
+    { value: 'endless', label: 'Endless', icon: 'infinity', mode: 'endless', tasks: ['i2v'] },
     { value: 'enhance', label: 'Enhance', icon: 'sparkle', mode: 'tools', tasks: ['video-other'] }] },
   '3d': { label: '3D', icon: 'box', gallery: '3d', modes: [{ value: 'create', label: 'Create', icon: 'box', mode: '3d', tasks: ['i23d', 't23d'] },
     { value: 'refine', label: 'Refine', icon: 'sparkle', mode: 'refine3d', tasks: ['refine3d'] }] },
@@ -267,6 +271,9 @@ export function MediaView({ route }) {
   const [model3d, setModel3d] = useState(null);  // Refine: the model to sharpen
   const [refineRes, setRefineRes] = useState(1024);
   const [noBg, setNoBg] = useState(true);
+  const [video, setVideo] = useState(null);         // a video to edit or enhance
+  const [keepGoing, setKeepGoing] = useState(true);  // endless video: the chat model writes on when your lines run out
+  const [total, setTotal] = useState(0);             // and for how long (0: until you stop it)
   const pending = useRef(null);              // settings to restore once their model is picked (Remake)
   const [advanced, setAdvanced] = useState(() => localStorage.getItem('prism-advanced') === '1');
   const toggleAdvanced = () => setAdvanced((a) => { localStorage.setItem('prism-advanced', a ? '0' : '1'); return !a; });
@@ -288,6 +295,7 @@ export function MediaView({ route }) {
     if (p.prompt && p.mode === 'again') setPrompt(p.prompt);
     if (p.image && p.mode !== 'again' && p.mode !== 'refine3d') setImage({ id: p.image, url: `/media/gallery/${p.image}` });
     if (p.mode === 'refine3d') { setModel3d(p.image); setImage(null); }
+    if (p.video) { setVideo({ id: p.video, url: p.video_url || `/media/gallery/${p.video}` }); setImage(null); }
     // Remake: the same picture and settings (3D models remember the picture they were made from)
     if (p.mode === 'again' && p.inputs?.[0]) {
       const r = p.inputs[0];
@@ -319,15 +327,16 @@ export function MediaView({ route }) {
   const all = catalog?.templates || [];
   const readyFor = (md) => all.filter((t) => t.ready && md.tasks.includes(t.task));
   // a sub-mode shows once a model for it is installed (Create always shows)
-  const modes = T.modes.filter((md, i) => i === 0 || readyFor(md).length);
+  const modes = T.modes.filter((md, i) => i === 0 || md.always || readyFor(md).length);
   const md = modes.find((x) => x.value === route.id) || modes[0];
   const mode = md?.mode || 'voice';
+  const suggested = md?.suggest ? all.find((t) => t.id === md.suggest) : null;
   const ready = md ? readyFor(md).sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title)) : [];
   // Sound: until you pick a model yourself, effects use the effects model and music the music one
   const wantsSfx = !['Music', 'Instrument'].includes(category ?? 'SFX');
   const soundFit = (t) => /sfx|soundeffect/i.test(t.family + t.title) === wantsSfx;
   const entry = ready.find((t) => t.id === tid) || (mode === 'sound' && ready.find(soundFit))
-    || ready.find((t) => t.id === (mode === 'video' ? settings?.default_video_model : mode === '3d' ? '3d_trellis2_image_to_model' : settings?.default_image_model)) || ready[0];
+    || ready.find((t) => t.id === (mode === 'video' ? settings?.default_video_model : mode === 'endless' ? 'video_minimax_h3_i2v' : mode === '3d' ? '3d_trellis2_image_to_model' : settings?.default_image_model)) || ready[0];
   useEffect(() => { if (!pending.current) setTid(null); }, [md?.value]);
   useEffect(() => {
     if (!entry) return;
@@ -374,28 +383,47 @@ export function MediaView({ route }) {
     im.src = image.url;
   }, [image?.url, mode]);
 
+  // a video to edit keeps its own shape, and its length (up to what the model is made for)
+  useEffect(() => {
+    if (!video?.url) return;
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    v.onloadedmetadata = () => {
+      const r = v.videoWidth / v.videoHeight;
+      if (r) setAspect(ASPECTS.reduce((a, b) => (Math.abs(b[1] / b[2] - r) < Math.abs(a[1] / a[2] - r) ? b : a))[0]);
+      if (v.duration && isFinite(v.duration)) setSeconds(clampSec(Math.min(v.duration, entry?.max_seconds || 10)));
+    };
+    v.src = video.url;
+  }, [video?.url, entry?.id]);
+
   const size = entry && entry.kind !== '3d' ? sizeFor(entry, aspect, res) : null;
-  const needsImage = entry?.needs_image === 'required';
+  // endless video makes its first clip from words when a text-to-video model is installed
+  const textStart = all.some((t) => t.ready && t.task === 't2v');
+  const needsImage = mode === 'endless' ? !textStart : entry?.needs_image === 'required';
   const acceptsImage = entry && entry.needs_image !== 'none';
+  const needsVideo = entry?.needs_video === 'required';
 
   const models3d = mode === 'refine3d' ? (recent || []).filter((r) => r.kind === '3d' && !deleted.includes(r.id)) : [];
   const target3d = models3d.find((r) => r.id === model3d) || models3d.find((r) => !r.untextured) || models3d[0];
   const go = async () => {
     if (!entry || busy) return;
     if (needsImage && !image) { toast(mode === '3d' ? 'Add a picture of the object first' : 'This model needs an input image', 'error'); return; }
+    if (needsVideo && !video) { toast('Add the video to work on first', 'error'); return; }
     if (mode === 'refine3d') {
       if (!target3d) { toast('Make a 3D model first, then refine it here', 'error'); return; }
       if (!image && !target3d.inputs?.length) { toast('Add a picture of the object: this model doesn\'t remember the one it was made from', 'error'); return; }
     }
-    if (entry.params.prompt && !prompt.trim() && mode !== 'tools') { toast('Write a prompt first', 'error'); return; }
+    if (entry.params.prompt && !prompt.trim() && mode !== 'tools') { toast(mode === 'endless' ? 'Describe what happens first' : 'Write a prompt first', 'error'); return; }
     setBusy(true);
     try {
       await api.post('/api/generate', {
         template: entry.id, prompt, negative_prompt: entry.params.negative_prompt ? neg : undefined,
         width: size?.w, height: size?.h, steps, cfg, turbo: turbo ?? undefined, seed: seed === '' ? null : Number(seed), count,
         seconds: (entry.kind === 'video' || isAudio) && seconds != null ? clampSec(seconds) : undefined, images: image ? [image.id] : [],
+        videos: needsVideo && video ? [video.id] : [],
         category: entry.params.category ? category ?? undefined : undefined, reprompt: entry.params.reprompt ? reprompt ?? undefined : undefined,
         ...d3, ...(mode === 'refine3d' ? { model3d: target3d.id, resolution: refineRes, remove_background: noBg } : {}),
+        ...(mode === 'endless' ? { count: 1, endless: { keep_going: keepGoing, clips: total ? Math.ceil(total / clampSec(seconds || 5)) : 0 } } : {}),
       });
     } finally { setBusy(false); }
   };
@@ -425,10 +453,12 @@ export function MediaView({ route }) {
   const items = [...live, ...justDone, ...recentList];
   const results = items.filter((x) => !x.__job);
   const isSpeech = tab === 'speech';
-  const goLabel = mode === 'video' ? 'Generate video' : mode === 'edit' ? 'Apply edit' : mode === '3d' ? 'Make 3D model' : mode === 'refine3d' ? 'Refine model'
+  const goLabel = mode === 'endless' ? 'Start endless video' : mode === 'vedit' ? 'Edit video' : mode === 'video' ? 'Generate video' : mode === 'edit' ? 'Apply edit' : mode === '3d' ? 'Make 3D model' : mode === 'refine3d' ? 'Refine model'
     : mode === 'sound' ? (category === 'Music' ? 'Make music' : 'Make sound') : mode === 'music' ? 'Make music' : mode === 'tools' ? 'Run' : 'Generate';
-  const promptLabel = mode === 'edit' ? 'What to change' : isAudio ? (category === 'Music' || mode === 'music' ? 'Describe the music' : 'Describe the sound') : 'Prompt';
-  const placeholder = mode === 'video' ? 'A slow dolly shot through a rain-soaked neon alley, reflections rippling…'
+  const promptLabel = mode === 'endless' ? 'What happens' : mode === 'edit' || mode === 'vedit' ? 'What to change' : isAudio ? (category === 'Music' || mode === 'music' ? 'Describe the music' : 'Describe the sound') : 'Prompt';
+  const placeholder = mode === 'endless' ? 'One line per clip, in order:\nA paper boat drifts down a rain-soaked street at night\nIt tips over the curb into a rushing gutter stream\nThe stream carries it out into a moonlit harbour'
+    : mode === 'vedit' ? 'Make it a snowy winter evening, turn the red car blue…'
+    : mode === 'video' ? 'A slow dolly shot through a rain-soaked neon alley, reflections rippling…'
     : mode === 'edit' ? 'Make it golden hour, add a red umbrella…'
     : isAudio ? (category === 'Music' || mode === 'music' ? 'Warm lo-fi hip hop with soft vinyl crackle, mellow piano and brushed drums'
       : category === 'One-shot' ? 'A single punchy kick drum hit' : category === 'Instrument' ? 'Solo cello playing a slow, mournful melody'
@@ -443,8 +473,18 @@ export function MediaView({ route }) {
             ${modes.length > 1 && html`<${Segmented} size="sm" value=${md.value} options=${modes}
               onChange=${(v) => navigate(v === modes[0].value ? `#/${tab}` : `#/${tab}/${v}`, { transition: false })} />`}</div>
           ${isSpeech && html`<${SpeechForm} onDone=${loadRecent} />`}
-          ${!isSpeech && catalog && !ready.length && html`<${Empty} icon=${md.icon} title=${`No ${md.value === 'create' ? T.label.toLowerCase() : md.label.toLowerCase()} model installed`}>
-            <p>Download one from Models. It takes one click.</p><${Button} variant="primary" icon="download" onClick=${() => navigate('#/models/media')}>Browse models</${Button}></${Empty}>`}
+          ${!isSpeech && catalog && !ready.length && (suggested
+            ? html`<${Empty} icon=${md.icon} title=${`Install a model to ${md.label.toLowerCase()} videos`}>
+                <p><b>${suggested.title}</b>: ${mode === 'vedit' ? 'give it a video and say what to change, like the weather, the time of day or what someone is wearing.' : suggested.description?.slice(0, 160)}</p>
+                <p class="muted">${fmtBytes(suggested.size)} download${suggested.download ? ` · downloading, ${Math.round((suggested.download.progress || 0) * 100)}%` : ''}. It runs on this computer.</p>
+                <div class="row" style="gap:8px;justify-content:center">
+                  <${Button} variant="primary" icon="download" disabled=${!!suggested.download} onClick=${async () => {
+                    await api.post('/api/media/download', { template: suggested.id });
+                    toast(`Downloading ${suggested.title}. It shows up here when it's done.`, 'ok'); load();
+                  }}>${suggested.download ? 'Downloading…' : `Download (${fmtBytes(suggested.size)})`}</${Button}>
+                  <${Button} icon="search" onClick=${() => navigate('#/models/media')}>Other models</${Button}></div></${Empty}>`
+            : html`<${Empty} icon=${md.icon} title=${`No ${md.value === 'create' ? T.label.toLowerCase() : md.label.toLowerCase()} model installed`}>
+            <p>Download one from Models. It takes one click.</p><${Button} variant="primary" icon="download" onClick=${() => navigate('#/models/media')}>Browse models</${Button}></${Empty}>`)}
           ${!isSpeech && entry && html`
             <label class="field"><span class="field-label">Model</span>
               <${Select} value=${entry.id} width=${360} options=${ready.map((t) => ({ value: t.id, label: t.title, t }))} onChange=${setTid}
@@ -454,9 +494,11 @@ export function MediaView({ route }) {
               ${models3d.length ? html`<${Select} value=${target3d?.id} width=${360} onChange=${setModel3d}
                 options=${models3d.map((r) => ({ value: r.id, label: r.prompt || r.model || 'Model', hint: `${r.untextured ? 'Refined · ' : ''}${new Date(r.created * 1000).toLocaleDateString()}` }))} />`
               : html`<div class="slider-note">No 3D models yet. Make one in Create first.</div>`}</div>`}
-            ${acceptsImage && html`<div class="field"><span class="field-label">${mode === 'video' ? 'Start frame' : mode === '3d' || mode === 'refine3d' ? 'Picture of the object' : 'Input image'}${!needsImage ? html`<small>Optional</small>` : ''}
+            ${needsVideo && html`<div class="field"><span class="field-label">${mode === 'vedit' ? 'Video to edit' : 'Video'}${mode === 'vedit' ? html`<${Info}>It edits up to ${entry.max_seconds || 10} s of the video. The result keeps its motion and shape.</${Info}>` : ''}</span>
+              <${Dropzone} video value=${video} onChange=${setVideo} label=${mode === 'vedit' ? 'The video to change' : 'The video to work on'} /></div>`}
+            ${acceptsImage && html`<div class="field"><span class="field-label">${mode === 'video' || mode === 'endless' ? 'Start frame' : mode === '3d' || mode === 'refine3d' ? 'Picture of the object' : 'Input image'}${!needsImage ? html`<small>Optional</small>` : ''}
               ${mode === 'refine3d' && html`<${Info}>Leave it empty to use the picture the model was made from.</${Info}>`}</span>
-              <${Dropzone} value=${image} onChange=${setImage} label=${mode === 'video' ? 'Animate an image' : mode === '3d' ? 'One object, plain background works best'
+              <${Dropzone} value=${image} onChange=${setImage} label=${mode === 'endless' ? 'The first clip starts from this picture' : mode === 'video' ? 'Animate an image' : mode === '3d' ? 'One object, plain background works best'
                 : mode === 'refine3d' ? (target3d?.inputs?.length ? 'Uses its own picture unless you add one' : 'Needed: a picture of this object') : 'Image to work on'} /></div>`}
             ${mode === 'refine3d' && html`<div class="field"><span class="field-label">Detail<${Info}>1024 takes about 5 minutes on a 16 GB card. 1536 is the finest and much slower.</${Info}></span>
                 <${Segmented} size="sm" value=${refineRes} onChange=${setRefineRes} options=${REFINE_RES} /></div>
@@ -478,6 +520,10 @@ export function MediaView({ route }) {
             ${entry.params.prompt && html`<label class="field"><span class="field-label">${promptLabel}<${Info}>Ctrl Enter to ${goLabel.toLowerCase()}</${Info}></span>
               <textarea class="input prompt-box" value=${prompt} placeholder=${placeholder}
                 onInput=${(e) => setPrompt(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); }} /></label>`}
+            ${mode === 'endless' && html`<${Toggle} label="Keep the story going" checked=${keepGoing} onChange=${setKeepGoing}
+                hint=${keepGoing ? 'When your lines run out, the chat model writes what happens next' : 'When your lines run out, the last one carries on'} />
+              <div class="field"><span class="field-label">How long<${Info}>Each clip starts from the last frame of the one before, and they're joined into one video in your gallery that grows as it goes. Watch it while it's made, and press Stop when you've seen enough: everything made so far is kept. Other pictures and videos wait until it's done.</${Info}></span>
+                <${Segmented} size="sm" value=${total} onChange=${setTotal} options=${[{ value: 0, label: 'Until I stop' }, { value: 30, label: '30 s' }, { value: 60, label: '1 min' }, { value: 300, label: '5 min' }]} /></div>`}
             ${entry.params.negative_prompt && html`<label class="field"><span class="field-label">Avoid<${Info}>Negative prompt, ignored by distilled models</${Info}></span>
               <input class="input" value=${neg} onInput=${(e) => setNeg(e.target.value)} placeholder=${isAudio ? 'low quality, distortion, background noise' : 'blurry, text, watermark'} /></label>`}
             ${reprompt != null && entry.params.reprompt && html`<${Toggle} label=${mode === 'edit' ? 'Improve my instruction' : 'Improve my description'}
@@ -487,11 +533,11 @@ export function MediaView({ route }) {
             ${size && html`<div class="field"><span class="field-label">Shape <small>${size.w} × ${size.h}</small></span>
               <div class="aspects">${ASPECTS.map(([k, a, b]) => html`<button class=${cls('aspect', aspect === k && 'on')} onClick=${() => setAspect(k)}>
                 <i style=${`width:${a >= b ? 22 : Math.round(22 * a / b)}px;height:${b >= a ? 22 : Math.round(22 * b / a)}px`} />${k}</button>`)}</div></div>`}
-            ${seconds != null && html`<${Slider} label="Length" min=${1} max=${sliderMax} step=${0.5} value=${clampSec(seconds)}
+            ${seconds != null && html`<${Slider} label=${mode === 'endless' ? 'Each clip' : 'Length'} min=${1} max=${sliderMax} step=${0.5} value=${clampSec(seconds)}
               format=${(v) => `${v} s`} onInput=${(v) => setSeconds(clampSec(v))} edit=${{ min: 1, max: secMax, step: 0.5, unit: 's' }} />`}
             ${seconds != null && entry.max_seconds && seconds > entry.max_seconds && html`<div class="slider-note">${entry.title.split(':')[0]} is made for clips up to ${entry.max_seconds} s. Longer ones take much longer and can fall apart.</div>`}
             ${turbo != null && html`<${Toggle} label="Turbo" hint="The model's fast mode (a few-step LoRA): several times quicker, a little less detail" checked=${turbo} onChange=${pickTurbo} />`}
-            ${mode !== '3d' && mode !== 'refine3d' && html`<label class="field"><span class="field-label">How many<${Info}>Make several at once, each with a different seed, and keep the best</${Info}></span>
+            ${mode !== '3d' && mode !== 'refine3d' && mode !== 'endless' && html`<label class="field"><span class="field-label">How many<${Info}>Make several at once, each with a different seed, and keep the best</${Info}></span>
                 <div class="filters">${[1, 2, 4].map((n) => html`<${Chip} active=${count === n} onClick=${() => setCount(n)}>${n}×</${Chip}>`)}</div></label>`}
             <button type="button" class=${cls('adv-toggle', advanced && 'open')} onClick=${toggleAdvanced} aria-expanded=${advanced}>
               <${Icon} name="chevron" size=${14} /><span>Advanced</span><small>${[steps != null && 'steps', cfg != null && 'guidance', 'seed'].filter(Boolean).join(', ')}</small></button>

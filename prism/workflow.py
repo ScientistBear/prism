@@ -797,6 +797,8 @@ def find_params(flat: Flat, object_info: dict) -> dict[str, ParamInfo]:
                 add("fps", fid, nm)
         if n["class_type"] in IMAGE_LOADERS:
             add("image", fid, "image")
+        if n["class_type"] == "LoadVideo" and "file" in n["inputs"]:
+            add("video", fid, "file")
         # 3D knobs (the TRELLIS Studio set): shape detail, face budget, texture size, UV unwrapping
         if n["class_type"] == "Trellis2UpsampleStage" and "target_resolution" in specs:
             add("detail", fid, "target_resolution")

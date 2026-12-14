@@ -292,9 +292,10 @@ export function Lightbox() {
   };
   // open the picture in Image, Video or 3D, ready to work on
   const send = (to) => {
-    const route = { edit: '#/image/edit', video: '#/video', '3d': '#/3d', refine3d: '#/3d/refine', again: `#/${viewOf(m)}` }[to];
-    sessionStorage.setItem('prism-studio-prefill', JSON.stringify({ mode: to, image: m.id, prompt: m.prompt || '',
-      template: m.template, params: m.params, inputs: m.inputs }));
+    const route = { edit: '#/image/edit', video: '#/video', vedit: '#/video/edit', '3d': '#/3d', refine3d: '#/3d/refine',
+      again: m.endless ? '#/video/endless' : `#/${viewOf(m)}` }[to];
+    sessionStorage.setItem('prism-studio-prefill', JSON.stringify(to === 'vedit' ? { mode: to, video: m.id, video_url: mediaUrl(m) }
+      : { mode: to, image: m.id, prompt: m.endless && m.story ? m.story.join('\n') : m.prompt || '', template: m.template, params: m.params, inputs: m.inputs }));
     setState(null);
     navigate(route);
     window.dispatchEvent(new CustomEvent('studio-prefill'));
@@ -304,7 +305,8 @@ export function Lightbox() {
     setState(null);
     navigate('#/chat');
   };
-  const details = Object.entries(m.params || {}).filter(([k, v]) => v != null && v !== '' && k !== 'voice').slice(0, 8);
+  const details = [...(m.endless ? [['clips', m.clips], ['length', `${Math.round(m.duration || 0)} s`]] : []),
+    ...Object.entries(m.params || {}).filter(([k, v]) => v != null && v !== '' && k !== 'voice' && typeof v !== 'object')].slice(0, 8);
   return html`<div class="lightbox" onPointerDown=${(e) => e.target === e.currentTarget && setState(null)}>
     <div class="lb-stage" onPointerDown=${(e) => e.target === e.currentTarget && setState(null)}>
       ${m.kind === 'audio'
@@ -339,6 +341,7 @@ export function Lightbox() {
         ${isGallery && m.kind === 'image' && html`<${Button} size="sm" icon="film" onClick=${() => send('video')}>Animate</${Button}>`}
         ${isGallery && m.kind === 'image' && html`<${Button} size="sm" icon="wand" onClick=${() => send('edit')}>Edit</${Button}>`}
         ${isGallery && m.kind === 'image' && html`<${Button} size="sm" icon="box" onClick=${() => send('3d')} title="Turn this picture into a 3D model">3D</${Button}>`}
+        ${isGallery && m.kind === 'video' && html`<${Button} size="sm" icon="wand" onClick=${() => send('vedit')} title="Change this video by describing what to change">Edit</${Button}>`}
         ${isGallery && m.kind !== '3d' && !isSpeechClip(m) && html`<${Button} size="sm" icon="refresh" onClick=${() => send('again')}>Remix</${Button}>`}
         ${isGallery && m.kind === '3d' && m.inputs?.length > 0 && !m.untextured && html`<${Button} size="sm" icon="refresh" onClick=${() => send('again')} title="Open its picture and settings in 3D to make it again">Remake</${Button}>`}
         ${isGallery && m.kind === '3d' && !m.untextured && html`<${Button} size="sm" icon="sparkle" onClick=${() => send('refine3d')} title="Sharpen its shape with Hi3D">Refine</${Button}>`}

@@ -143,6 +143,8 @@ def _task(tags: list[str], kind: str, needs_image: str) -> str:
         return "audio-other"
     if kind == "3d":
         return "i23d" if needs_image != "none" else "t23d"
+    if kind == "video" and "video edit" in t and "inpainting" not in t:
+        return "vedit"  # change a video by describing it (Capybara, Bernini-R relighting)
     if "image edit" in t or "style reference" in t:
         return "edit"
     if any("upscale" in x for x in t):
@@ -280,6 +282,7 @@ class Catalog:
             if kind_hint in ("image-tool", "video-tool"):
                 kind = kind if kind in ("image", "video") else kind_hint.split("-")[0]
             images = [fid for fid in flat.prompt if flat.prompt[fid]["class_type"] in W.IMAGE_LOADERS]
+            videos = [fid for fid in flat.prompt if flat.prompt[fid]["class_type"] == "LoadVideo"]
             needs_image = "required" if images else ("optional" if any(_is_loadimage(wf, fid) for fid in flat.bypassed_images) else "none")
             reqs = W.model_requirements(flat)
             known = {r["name"] for r in reqs}
@@ -292,6 +295,7 @@ class Catalog:
                 "kind": kind,
                 "needs_image": needs_image,
                 "image_count": max(len(images), 1 if needs_image == "optional" else 0),
+                "needs_video": "required" if videos else "none",
                 "params": {k: {"default": _jsonable(v.default)} for k, v in params.items()},
                 "files": reqs,
             })

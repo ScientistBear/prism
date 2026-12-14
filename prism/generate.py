@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import random
+import re
 import shutil
 import time
 import uuid
@@ -25,6 +27,7 @@ AUDIO_EXT = {".wav", ".mp3", ".flac", ".opus"}
 VIDEO_EXT = {".mp4", ".webm", ".mov", ".mkv", ".gif"}
 MAX_SECONDS = 60.0  # longest clip Prism will ask a video model for
 MAX_AUDIO_SECONDS = 300.0  # and a sound or music model
+MAX_ENDLESS_CLIPS = 720  # endless video: a safety stop (an hour of 5 s clips)
 
 
 @dataclass
@@ -100,8 +103,8 @@ class Generator:
     def _new_job(self, template, values, source, images=None) -> GenJob:
         e = catalog.entries.get(template) or {}
         job = GenJob(id=uuid.uuid4().hex[:10], template=template, title=e.get("title", template), kind=e.get("kind", "image"),
-                     prompt=values.get("prompt") or "", params={k: v for k, v in values.items() if k != "prompt" and v is not None},
-                     source=source, inputs=[_input_ref(p) for p in images or []])
+                     prompt=values.get("prompt") or "", params={k: v for k, v in values.items() if k not in ("prompt", "videos") and v is not None},
+                     source=source, inputs=[_input_ref(Path(p)) for p in [*(images or []), *(values.get("videos") or [])]])
         self.jobs[job.id] = job
         self.emit(job)
         return job
@@ -152,6 +155,8 @@ class Generator:
             push()
 
     async def _execute(self, job: GenJob, values: dict, images: list[Path], push):
+        if values.get("endless"):
+            return await self._execute_endless(job, values, images, push)
         engine = (catalog.entries.get(job.template) or {}).get("engine")
         if engine == "moss":
             return await self._execute_moss(job, values, push)
@@ -180,6 +185,9 @@ class Generator:
             flat = W.convert(wf, oi, enable=enable)
         elif entry.get("needs_image") == "required" and not images:
             raise ComfyError(f"{entry['title']} needs an input image.")
+        videos = [Path(p) for p in values.get("videos") or [] if p]
+        if entry.get("needs_video") == "required" and not videos:
+            raise ComfyError(f"{entry['title']} needs a video to work on.")
         params = W.find_params(flat, oi)
 
         v = self._values(job, entry, flat, params, values)
@@ -191,6 +199,10 @@ class Generator:
             targets = params["image"].targets
             for i, (fid, inp) in enumerate(targets):
                 v.setdefault("_images", {})[(fid, inp)] = names[min(i, len(names) - 1)]
+        if videos and "video" in params:  # ComfyUI takes videos through the same upload
+            vnames = [await comfy.upload_image(p) for p in videos]
+            for i, (fid, inp) in enumerate(params["video"].targets):
+                v.setdefault("_images", {})[(fid, inp)] = vnames[min(i, len(vnames) - 1)]
         prompt = W.apply_params(flat.prompt, params, {k: val for k, val in v.items() if not k.startswith("_")})
         for (fid, inp), name in v.get("_images", {}).items():
             prompt[fid]["inputs"][inp] = name
@@ -401,6 +413,124 @@ class Generator:
         job.stage = "Saving"
         push()
         job.results = [self._store(job, data, ".flac", duration=round(info["seconds"], 1))]
+
+    # ------------------------------------------------------------------ endless video
+    def _text_partner(self, tid: str) -> str | None:
+        """A text-to-video model to make the first clip when there's no start picture: the same model family if possible."""
+        idx = file_index()
+        e = catalog.entries.get(tid) or {}
+        ready = [x for x in catalog.entries.values() if x.get("task") == "t2v" and catalog.status(x, idx)["ready"]]
+        swap = tid.replace("_continuation", "").replace("_i2v", "_t2v")
+        return next((x["id"] for x in ready if x["id"] == swap), None) or next(
+            (x["id"] for x in ready if x.get("family") and x.get("family") == e.get("family")), None) or (ready[0]["id"] if ready else None)
+
+    async def _next_scene(self, idea: list[str], story: list[str]) -> str:
+        """The chat model writes what happens in the next clip, carrying the story on."""
+        model = config.get("default_model")
+        if not model:
+            return story[-1]
+        msgs = [{"role": "system", "content": "You write shot descriptions for an AI video model that makes one long, continuous video, one short "
+                 "clip at a time. Each clip starts from the last frame of the one before, so keep the same characters, place and look, and move "
+                 "the story forward a little. Reply with only the next clip's description: one or two vivid sentences about what happens, the "
+                 "camera and any sound. No numbering, labels or quotes."},
+                {"role": "user", "content": "What the video is about:\n" + "\n".join(idea) + "\n\nThe clips so far, in order:\n"
+                 + "\n".join(f"{i + 1}. {line}" for i, line in list(enumerate(story))[-10:]) + f"\n\nWrite clip {len(story) + 1}."}]
+        try:
+            text = await ollama.complete(model, msgs, options={"num_ctx": 4096, "temperature": 0.85, "num_predict": 200}, timeout=300)
+        except Exception as e:  # noqa: BLE001
+            log.warning("endless video: couldn't write the next scene: %s", e)
+            return story[-1]
+        finally:
+            with contextlib.suppress(Exception):
+                await ollama.unload(model)  # give the memory back to the video model
+        text = re.sub(r"^\s*(clip\s*\d+[:.)-]?|\d+[.)])\s*", "", text.strip(), flags=re.I).strip().strip('"\u201c\u201d').strip()
+        return (text.split("\n\n")[0].strip() or story[-1])[:600]
+
+    async def _execute_endless(self, job: GenJob, values: dict, images: list[Path], push):
+        """Endless video: clip after clip, each one starting from the last frame of the one before, joined into one
+        video in the gallery that grows as it goes. Runs for a set number of clips, or until you stop it."""
+        from . import videotools as vt
+        opts = values.get("endless") or {}
+        lines = [x.strip() for x in (values.get("prompt") or "").splitlines() if x.strip()]
+        if not lines:
+            raise ComfyError("Describe what happens first: one line per clip.")
+        want = max(0, min(int(opts.get("clips") or 0), MAX_ENDLESS_CLIPS))
+        keep_going = bool(opts.get("keep_going", True))
+        first = job.template if images else self._text_partner(job.template)
+        if not first:
+            raise ComfyError("Add a start picture: there's no text-to-video model installed to make the first clip.")
+        work = config.CACHE_DIR / "endless" / job.id
+        work.mkdir(parents=True, exist_ok=True)
+        base = {k: v for k, v in values.items() if k not in ("endless", "prompt", "seed")}
+        seed = values.get("seed")
+        seed = int(seed) if seed not in (None, "", -1) else random.randrange(2**40)
+        clips: list[Path] = []
+        story: list[str] = []
+        meta: dict | None = None
+        start = images[0] if images else None
+        try:
+            while not want or len(clips) < want:
+                i = len(clips)
+                where = f"Clip {i + 1}" + (f" of {want}" if want else "")
+                if i < len(lines):
+                    line = lines[i]
+                elif keep_going:
+                    job.stage = f"{where} · Writing what happens next"
+                    push()
+                    line = await self._next_scene(lines, story)
+                else:
+                    line = lines[-1]
+                tid = job.template if start else first
+                e = catalog.entries.get(tid) or {}
+                sub = GenJob(id=f"{job.id}_{i}", template=tid, title=e.get("title", tid), kind="video", prompt=line, params={}, source="endless")
+
+                def sub_push(sub=sub, i=i, where=where):
+                    job.stage = f"{where} · {sub.stage}"
+                    job.progress = min(0.99, (i + sub.progress) / want) if want else sub.progress
+                    job.preview = sub.preview
+                    job.prompt_id = sub.prompt_id
+                    push()
+
+                await self._execute(sub, {**base, "prompt": line, "seed": seed + i}, [start] if start else [], sub_push)
+                if not job.params.get("width") and sub.params.get("width"):
+                    job.params = {**job.params, "width": sub.params["width"], "height": sub.params.get("height")}
+                vid = next((r for r in sub.results if r.get("kind") == "video"), None)
+                if not vid:
+                    raise ComfyError(f"clip {i + 1} came back without a video")
+                clip = work / f"clip_{i:04d}{Path(vid['file']).suffix}"
+                shutil.move(str(config.GALLERY_DIR / vid["file"]), clip)
+                for r in sub.results:  # the clips live only inside the joined video
+                    gallery_delete(r["id"])
+                clips.append(clip)
+                story.append(line)
+                job.stage = f"{where} · Joining"
+                push()
+                start = await vt.last_frame(clip, work / f"frame_{i:04d}.png")
+                meta = await self._endless_save(job, meta, clips, story, lines)
+        except asyncio.CancelledError:
+            if not clips:
+                raise
+            job.stage = f"Stopped after {len(clips)} clip{'s' if len(clips) != 1 else ''}"  # what's made so far is kept
+            log.info("endless video stopped after %d clips", len(clips))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    async def _endless_save(self, job: GenJob, meta: dict | None, clips: list[Path], story: list[str], idea: list[str]) -> dict:
+        from . import videotools as vt
+        gid = meta["id"] if meta else "g_" + uuid.uuid4().hex[:10]
+        dest = config.GALLERY_DIR / f"{gid}_{len(clips)}{clips[0].suffix}"  # a new name each time: players don't show a stale copy
+        await vt.join(clips, dest)
+        if meta and meta["file"] != dest.name:
+            (config.GALLERY_DIR / meta["file"]).unlink(missing_ok=True)
+        w, h = await vt.size(dest)
+        meta = {"id": gid, "file": dest.name, "kind": "video", "template": job.template, "model": job.title,
+                "prompt": " ".join(idea) if len(story) <= len(idea) else " ".join(idea) + " …",
+                "story": story, "clips": len(clips), "duration": await vt.duration(dest), "endless": True,
+                "params": job.params, "created": (meta or {}).get("created") or time.time(), "source": job.source, "job": job.id,
+                **({"width": w, "height": h} if w else {}), **({"inputs": job.inputs} if job.inputs else {})}
+        (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta))
+        job.results = [meta]
+        return meta
 
     def _store(self, job: GenJob, data: bytes, ext: str, **extra) -> dict:
         """Keep a result that didn't come from ComfyUI in the gallery."""

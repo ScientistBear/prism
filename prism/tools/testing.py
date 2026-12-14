@@ -242,7 +242,10 @@ async def check_page(args: dict, ctx: Ctx) -> ToolResult:
                         ok = await js(f"(() => {{ const e = document.querySelector({json.dumps(act['click'])}); if (!e) return false; e.scrollIntoView({{block:'center'}}); e.click(); return true; }})()")
                         notes.append(f"click {act['click']}: {'done' if ok else 'no such element'}")
                     elif "type" in act:
-                        sel, val = (act["type"] + [""])[:2] if isinstance(act["type"], list) else (act.get("selector", ""), act["type"])
+                        t = act["type"]  # ["#sel", "text"], or {"type": "#sel", "text": "..."}, or {"selector": "#sel", "type": "..."}
+                        sel, val = (t + ["", ""])[:2] if isinstance(t, list) else (t, "") if "text" in act else (act.get("selector", ""), t)
+                        if "text" in act:
+                            val = str(act["text"])
                         ok = await js(f"(() => {{ const e = document.querySelector({json.dumps(sel)}); if (!e) return false; e.focus(); e.value = {json.dumps(val)}; "
                                       "e.dispatchEvent(new Event('input', {bubbles:true})); e.dispatchEvent(new Event('change', {bubbles:true})); return true; })()")
                         notes.append(f"type into {sel}: {'done' if ok else 'no such element'}")
@@ -344,7 +347,7 @@ CHECK_PAGE = Tool(
     obj({"path": {"type": "string", "description": "HTML file in the project, e.g. 'index.html'."},
          "url": {"type": "string", "description": "Or a URL such as http://localhost:5173/."},
          "actions": {"type": "array", "description": "Steps run in order after loading: {\"click\": \"css selector\"}, "
-                     "{\"type\": [\"css selector\", \"text\"]}, {\"press\": \"Enter\"}, {\"wait\": 1.5}, {\"eval\": \"js expression\"}.",
+                     "{\"type\": \"css selector\", \"text\": \"what to type\"}, {\"press\": \"Enter\"}, {\"wait\": 1.5}, {\"eval\": \"js expression\"}.",
                      "items": {"type": "object"}},
          "eval": {"type": "string", "description": "A JavaScript expression to evaluate at the end; its JSON value is returned."},
          "wait": {"type": "number", "description": "Seconds to wait after loading (default 1)."},
