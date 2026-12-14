@@ -1,0 +1,123 @@
+"""Paths and persistent settings."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ.get("PRISM_DATA", ROOT / "data")).resolve()
+WEB = ROOT / "web"
+
+CHATS_DIR = DATA / "chats"
+GALLERY_DIR = DATA / "gallery"
+UPLOADS_DIR = DATA / "uploads"
+SANDBOX_DIR = DATA / "sandbox"
+LOGS_DIR = DATA / "logs"
+CACHE_DIR = DATA / "cache"
+WORKSPACE_DIR = DATA / "workspace"
+
+for _d in (DATA, CHATS_DIR, GALLERY_DIR, UPLOADS_DIR, SANDBOX_DIR, LOGS_DIR, CACHE_DIR, WORKSPACE_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+
+def _find_comfy() -> str:
+    for cand in (os.environ.get("PRISM_COMFY_DIR"), ROOT.parent / "ComfyUI", Path.home() / "ComfyUI"):
+        if cand and (Path(cand) / "main.py").exists():
+            return str(Path(cand).resolve())
+    return ""
+
+
+DEFAULTS: dict = {
+    # engines
+    "ollama_url": "http://127.0.0.1:11434",
+    "comfy_url": "http://127.0.0.1:8188",
+    "comfy_dir": _find_comfy(),
+    "manage_ollama": True,
+    "manage_comfy": True,
+    "ollama_flash_attention": True,
+    "ollama_kv_cache": "q8_0",  # f16 | q8_0 | q4_0 — smaller cache = longer context in the same VRAM
+    "smart_vram": True,  # unload the LLM before generating images/video and vice versa
+    # language model defaults
+    "default_model": "",
+    "num_ctx": 16384,
+    "temperature": 0.7,
+    "top_p": 0.95,
+    "keep_alive": "15m",
+    "think": True,
+    "think_effort": "medium",  # low | medium | high, for models whose template takes a reasoning effort
+    "auto_compact": True,  # summarise older context when a conversation outgrows the window
+    "max_tool_rounds": 16,
+    "code_max_tool_rounds": 40,
+    "system_prompt": "",
+    # tools
+    "search_backend": "auto",
+    "searxng_url": "",
+    "shell_approval": "ask",  # ask | auto
+    "python_approval": "auto",
+    "workspace": str(WORKSPACE_DIR),
+    # media
+    "default_image_model": "",
+    "tts_model": "breeze2",  # breeze2 (Breeze TTS 2) | qwen3 (Qwen3-TTS)
+    "tts_voice": "narrator-warm",  # voice for Read aloud and Chat
+    "tts_port": 7861,  # Breeze TTS 2's speech server
+    "qwen_tts_port": 7862,  # Qwen3-TTS's speech server
+    "tts_idle_minutes": 10,  # the speech engine gives its graphics memory back after this long unused
+    "default_video_model": "",
+    "hf_token": "",
+    "download_connections": 8,
+    # remote access: the HTTPS port Prism gets on your tailnet (never 443/8443/10000, which Funnel can make public)
+    "remote_port": 8420,
+    # appearance (the UI reads these)
+    "appearance": {
+        "theme": "dark",
+        "accent": "#7c9cff",
+        "wallpaper": "aurora",
+        "glass": 1.0,
+        "motion": True,
+    },
+}
+
+_lock = threading.Lock()
+_path = DATA / "settings.json"
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load() -> dict:
+    with _lock:
+        try:
+            saved = json.loads(_path.read_text())
+        except Exception:
+            saved = {}
+        s = _merge(DEFAULTS, saved)
+        if not s.get("comfy_dir"):
+            s["comfy_dir"] = _find_comfy()
+        return s
+
+
+def save(patch: dict) -> dict:
+    with _lock:
+        try:
+            saved = json.loads(_path.read_text())
+        except Exception:
+            saved = {}
+        saved = _merge(saved, patch)
+        tmp = _path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved, indent=2))
+        tmp.replace(_path)
+    return load()
+
+
+def get(key: str, default=None):
+    return load().get(key, default)

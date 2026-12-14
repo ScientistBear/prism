@@ -1,0 +1,954 @@
+"""HTTP API and static UI."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import mimetypes
+import os
+import shutil
+import signal
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import agent, chats, config, library, ollama, procs, remote, tts
+from .catalog import catalog, file_index, models_root, thumbnail_path
+from .comfy import comfy
+from .downloads import get_manager
+from .generate import gallery_delete, gallery_get, gallery_list, generator, media_path
+from .tools import TOOL_GROUPS
+from .tools.misc import load_memories, save_memories
+
+log = logging.getLogger("prism.server")
+
+TEXT_EXT = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".csv", ".html", ".css", ".yaml", ".yml", ".toml",
+            ".xml", ".sh", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".java", ".kt", ".rb", ".php", ".sql", ".ini", ".cfg",
+            ".log", ".tex", ".lua", ".swift", ".cs", ".vue", ".svelte", ".env", ".gitignore", ".dockerfile"}
+
+
+async def _warm():
+    """Bring the engines up in the background so the first request is quick."""
+    try:
+        await procs.ensure_ollama()
+    except Exception:
+        log.exception("ollama warmup")
+    try:
+        s = config.load()
+        if s.get("manage_comfy") and s.get("comfy_dir"):
+            await comfy.ensure()
+            oi = await comfy.object_info(refresh=True)
+            catalog.build(oi)
+    except Exception as e:  # noqa: BLE001
+        log.warning("ComfyUI warmup: %s", e)
+        oi = comfy.cached_object_info()
+        if oi:
+            catalog.build(oi)
+
+
+async def _after_download(job):
+    if job.kind == "files":
+        comfy.invalidate()
+        try:
+            if await procs.comfy_up():
+                catalog.build(await comfy.object_info(refresh=True))
+        except Exception:
+            pass
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    procs.adopt()
+    chats.purge_temporary(older_than=6 * 3600)  # temporary chats a closed tab left behind
+    mgr = get_manager()
+    mgr.on_done.append(_after_download)
+    oi = comfy.cached_object_info()
+    if oi:
+        try:
+            catalog.build(oi)
+        except Exception:
+            log.exception("catalog build")
+    warm = asyncio.create_task(_warm())
+    yield
+    warm.cancel()
+    procs.shutdown()
+    tts.stop()
+    from . import sfx
+    sfx.stop()
+
+
+app = FastAPI(title="Prism", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def revalidate_static(request: Request, call_next):
+    """Browsers cache ES modules aggressively; after an update a mix of old and new modules
+    breaks the page. no-cache makes them re-check (a cheap 304 when nothing changed)."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/") and "immutable" not in response.headers.get("cache-control", ""):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    """Refuse other hosts (DNS rebinding), other tailnet users and cross-site writes (CSRF).
+    See remote.py."""
+    why = await remote.check(request.method, request.headers)
+    if why:
+        log.warning("refused %s %s: %s", request.method, request.url.path, why)
+        return JSONResponse({"detail": why}, status_code=403)
+    return await call_next(request)
+
+
+def _asset_version() -> str:
+    """Changes whenever any UI file changes, so the page never mixes old and new modules."""
+    newest = max((p.stat().st_mtime_ns for p in config.WEB.rglob("*") if p.is_file()), default=0)
+    return format(newest, "x")[-10:]
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    page = (config.WEB / "index.html").read_text().replace("/static/", f"/static/v{_asset_version()}/")
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/manifest.webmanifest")
+async def manifest():
+    """Lets phones install Prism from the browser (Add to Home Screen) as a full-screen app."""
+    icons = [
+        {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+        {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
+    ]
+    return JSONResponse({
+        "id": "/", "name": "Prism", "short_name": "Prism", "description": "Your local AI workstation",
+        "start_url": "/#/chat", "scope": "/", "display": "standalone", "orientation": "any",
+        "background_color": "#0b0d16", "theme_color": "#0b0d16", "icons": icons,
+        "shortcuts": [
+            {"name": "New chat", "url": "/#/chat"},
+            {"name": "Image", "url": "/#/image"},
+            {"name": "Video", "url": "/#/video"},
+            {"name": "Speech", "url": "/#/speech"},
+        ],
+    }, media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
+
+
+_HEX = set("0123456789abcdef")
+
+
+@app.get("/static/v{ver}/{path:path}")
+async def versioned_static(ver: str, path: str):
+    root = config.WEB.resolve()
+    # /static/vendor/x.js lands here too (ver="endor"): versions are hex (_asset_version), so serve
+    # anything else as the plain path it is
+    versioned = 0 < len(ver) <= 16 and set(ver) <= _HEX
+    p = (root / (path if versioned else f"v{ver}/{path}")).resolve()
+    if root not in p.parents or not p.is_file():
+        raise HTTPException(404)
+    cache = "public, max-age=31536000, immutable" if versioned else "no-cache"
+    return FileResponse(p, headers={"Cache-Control": cache})
+
+
+app.mount("/static", StaticFiles(directory=config.WEB), name="static")
+
+
+def sse(gen):
+    async def body():
+        try:
+            async for ev in gen:
+                yield f"data: {json.dumps(ev)}\n\n"
+        except asyncio.CancelledError:
+            return
+    return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------- status & settings
+
+@app.get("/api/status")
+async def status():
+    o_up, c_up = await asyncio.gather(procs.ollama_up(), procs.comfy_up())
+    return {
+        "ollama": {"up": o_up, "version": await ollama.version() if o_up else None, "error": procs.OLLAMA.last_error, "ours": procs.OLLAMA.started_by_us,
+                   "starting": bool(procs.OLLAMA.starting and not procs.OLLAMA.starting.done())},
+        "comfy": {"up": c_up, "dir": config.get("comfy_dir"), "error": procs.COMFY.last_error, "ours": procs.COMFY.started_by_us,
+                  "starting": bool(procs.COMFY.starting and not procs.COMFY.starting.done())},
+        "catalog": len(catalog.entries),
+    }
+
+
+@app.get("/api/system")
+async def system():
+    gpu = await procs.gpu_info()
+    o_up, c_up = await asyncio.gather(procs.ollama_up(), procs.comfy_up())
+    return {"gpu": gpu, "ram": procs.ram_info(), "running": await ollama.running() if o_up else [],
+            "comfy_loaded": comfy.models_loaded, "comfy_vram": await comfy.vram_held() if c_up else 0}
+
+
+@app.post("/api/engines/{name}/start")
+async def start_engine(name: str):
+    if name == "ollama":
+        ok = await procs.ensure_ollama()
+        return {"ok": ok, "error": procs.OLLAMA.last_error}
+    if name == "comfy":
+        try:
+            await comfy.ensure()
+            catalog.build(await comfy.object_info(refresh=True))
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+    raise HTTPException(404)
+
+
+@app.post("/api/engines/{name}/stop")
+async def stop_engine(name: str):
+    engine = {"ollama": procs.OLLAMA, "comfy": procs.COMFY}.get(name)
+    if not engine:
+        raise HTTPException(404)
+    if not procs.stop(engine):
+        raise HTTPException(409, f"{'Ollama' if name == 'ollama' else 'ComfyUI'} was started outside Prism, so Prism leaves it alone.")
+    if name == "comfy":
+        comfy.models_loaded = False
+    return {"ok": True}
+
+
+@app.post("/api/shutdown")
+async def shutdown_server(request: Request):
+    """Quit Prism (and the engines it started). Only from this computer: from a phone there'd
+    be no way to start it again."""
+    if remote.is_remote(request.headers) or (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Prism can only be stopped from this computer")
+    asyncio.get_running_loop().call_later(0.3, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    return {"ok": True}
+
+
+@app.post("/api/vram/free")
+async def free_vram():
+    names = await ollama.unload_all() if await procs.ollama_up() else []
+    await comfy.free()
+    comfy.models_loaded = False
+    from . import sfx
+    if sfx.stop():
+        names.append(sfx.TITLE)
+    if tts.stop():
+        names.append("speech engine")
+    return {"unloaded": names}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    s = config.load()
+    s["hf_token_set"] = bool(s.get("hf_token"))
+    s["hf_token"] = ""
+    s["tool_groups"] = TOOL_GROUPS
+    return s
+
+
+@app.put("/api/settings")
+async def put_settings(req: Request):
+    patch = await req.json()
+    patch.pop("tool_groups", None)
+    patch.pop("hf_token_set", None)
+    if patch.get("hf_token") == "":
+        patch.pop("hf_token")
+    s = config.save(patch)
+    s["hf_token"] = ""
+    return s
+
+
+# ---------------------------------------------------------------- language models
+
+@app.get("/api/llm/models")
+async def llm_models():
+    try:
+        models = await ollama.list_models()
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"error": str(e), "models": []}, status_code=200)
+    infos = await asyncio.gather(*(ollama.show(m["name"]) for m in models), return_exceptions=True)
+    for m, info in zip(models, infos):
+        if isinstance(info, dict):
+            m.update({k: info.get(k) for k in ("capabilities", "tools", "vision", "thinking", "embedding", "context_max", "kv_bytes_per_token_f16")})
+            m["effort"] = bool(info.get("effort_levels"))
+    return {"models": models, "running": await ollama.running()}
+
+
+@app.get("/api/llm/models/{name:path}/info")
+async def llm_info(name: str):
+    try:
+        return await ollama.show(name)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(404, str(e))
+
+
+@app.delete("/api/llm/models/{name:path}")
+async def llm_delete(name: str):
+    try:
+        await ollama.delete(name)
+        return {"ok": True}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/llm/pull")
+async def llm_pull(req: Request):
+    body = await req.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    job = get_manager().pull_ollama(name)
+    return job.public()
+
+
+@app.get("/api/llm/library")
+async def llm_library(q: str = ""):
+    return {"models": await library.ollama_library(q)}
+
+
+@app.get("/api/llm/library/{name}/tags")
+async def llm_library_tags(name: str):
+    return {"tags": await library.ollama_tags(name)}
+
+
+@app.get("/api/llm/hf")
+async def llm_hf(q: str = ""):
+    try:
+        return {"models": await library.hf_search(q)}
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/llm/hf/{repo:path}/quants")
+async def llm_hf_quants(repo: str):
+    try:
+        return await library.hf_quants(repo)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/llm/ollama-key")
+async def llm_ollama_key():
+    """Ollama's public key, which Hugging Face needs to let Ollama pull gated or private repos."""
+    for home in (Path.home(), Path("/usr/share/ollama")):
+        p = home / ".ollama" / "id_ed25519.pub"
+        if p.is_file():
+            return {"key": p.read_text().strip()}
+    raise HTTPException(404, "Ollama hasn't created its key yet. Start Ollama once, then try again.")
+
+
+@app.post("/api/llm/unload")
+async def llm_unload(req: Request):
+    body = await req.json() if await req.body() else {}
+    if body.get("name"):
+        await ollama.unload(body["name"])
+        return {"unloaded": [body["name"]]}
+    return {"unloaded": await ollama.unload_all()}
+
+
+@app.post("/api/llm/load")
+async def llm_load(req: Request):
+    """Load a model into memory now, so the next message starts instantly."""
+    body = await req.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    s = config.load()
+    if s.get("smart_vram") and (comfy.models_loaded or await comfy.vram_held() > 512 * 1024 * 1024):
+        await comfy.free(force=True)
+        comfy.models_loaded = False
+    num_ctx = int(s.get("num_ctx") or 8192)
+    try:
+        info = await ollama.show(name)
+        if info.get("context_max"):
+            num_ctx = min(num_ctx, int(info["context_max"]))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        await ollama.load(name, num_ctx, s.get("keep_alive", "15m"))
+    except ollama.OllamaError as e:
+        raise HTTPException(502, str(e))
+    return {"running": await ollama.running()}
+
+
+# ---------------------------------------------------------------- remote access (Tailscale)
+
+@app.get("/api/remote")
+async def remote_status(request: Request, refresh: bool = False):
+    st = dict(await remote.status(refresh=refresh))
+    st["via_remote"] = remote.is_remote(request.headers)
+    st["viewer"] = request.headers.get("tailscale-user-login", "")
+    st["local_port"] = remote.local_port()
+    return st
+
+
+@app.post("/api/remote/enable")
+async def remote_enable(req: Request):
+    body = await req.json() if await req.body() else {}
+    if body.get("port"):
+        port = int(body["port"])
+        if not 1 <= port <= 65535:
+            raise HTTPException(400, "Port must be between 1 and 65535")
+        config.save({"remote_port": port})
+    try:
+        return await remote.enable()
+    except remote.RemoteError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/remote/disable")
+async def remote_disable():
+    try:
+        return await remote.disable()
+    except remote.RemoteError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/remote/qr.svg")
+async def remote_qr():
+    import segno
+    st = await remote.status()
+    if not st.get("url"):
+        raise HTTPException(404, "Remote access isn't set up")
+    buf = io.BytesIO()
+    segno.make(st["url"], error="m").save(buf, kind="svg", scale=6, border=2, dark="#0b0d12", light="#ffffff", xmldecl=False)
+    return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- media models
+
+@app.get("/api/media/catalog")
+async def media_catalog(refresh: bool = False):
+    oi = None
+    if refresh or not catalog.entries:
+        try:
+            if await procs.comfy_up():
+                oi = await comfy.object_info(refresh=refresh)
+        except Exception:
+            oi = None
+        oi = oi or comfy.cached_object_info()
+        if oi:
+            catalog.build(oi)
+    idx = file_index()
+    items = [e for e in catalog.list(idx) if e.get("supported")]
+    dl = get_manager()
+    for e in items:
+        j = dl.active_for("tpl:" + e["id"])
+        e["download"] = j.public() if j else None
+        e.pop("problems", None)
+    return {"templates": items, "ready": bool(catalog.entries), "comfy_dir": config.get("comfy_dir")}
+
+
+@app.get("/api/media/thumb/{name}")
+async def media_thumb(name: str):
+    p = thumbnail_path(name.split(":", 1)[-1])  # your own workflows reuse the official thumbnail
+    if not p:
+        raise HTTPException(404)
+    return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
+
+
+@app.post("/api/media/download")
+async def media_download(req: Request):
+    body = await req.json()
+    tid = body.get("template")
+    e = catalog.get(tid)
+    if not e:
+        raise HTTPException(404, "unknown model")
+    missing = [f for f in e["files"] if not f["present"]]
+    if not missing:
+        return {"ok": True, "already": True}
+    no_url = [f["name"] for f in missing if not f.get("url")]
+    if no_url:
+        raise HTTPException(400, f"No download link for: {', '.join(no_url)}")
+    root = models_root()
+    files = [{"url": f["url"], "dest": str(root / f["directory"] / f["name"]), "name": f["name"]} for f in missing]
+    job = get_manager().download_files(e["title"], "tpl:" + tid, files, meta={"template": tid})
+    return job.public()
+
+
+@app.get("/api/media/files")
+async def media_files():
+    """Every model file in ComfyUI's models folder, with the templates that use it."""
+    root = models_root()
+    idx = file_index()
+    users: dict[str, list[str]] = {}
+    for e in catalog.entries.values():
+        for f in e.get("files", []):
+            users.setdefault(f["name"].split("/")[-1], []).append(e["title"])
+    out = []
+    for name, paths in idx.items():
+        for p in paths:
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if st.st_size < 1024 * 1024:
+                continue
+            out.append({"name": name, "path": str(p.relative_to(root)), "size": st.st_size,
+                        "folder": p.relative_to(root).parts[0], "used_by": sorted(set(users.get(name, [])))[:12]})
+    out.sort(key=lambda x: (x["folder"], x["name"]))
+    return {"files": out, "root": str(root)}
+
+
+@app.delete("/api/media/files")
+async def media_file_delete(path: str):
+    root = models_root().resolve()
+    p = (root / path).resolve()
+    if root not in p.parents or not p.is_file():
+        raise HTTPException(400, "not a model file")
+    p.unlink()
+    comfy.invalidate()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- downloads
+
+@app.get("/api/downloads")
+async def downloads():
+    return {"jobs": get_manager().list()}
+
+
+@app.get("/api/downloads/events")
+async def download_events():
+    mgr = get_manager()
+    q = mgr.subscribe()
+
+    async def gen():
+        try:
+            for j in mgr.list():
+                yield j
+            while True:
+                try:
+                    yield await asyncio.wait_for(q.get(), 15)
+                except asyncio.TimeoutError:
+                    yield {"type": "ping"}
+        finally:
+            mgr.unsubscribe(q)
+    return sse(gen())
+
+
+@app.post("/api/downloads/{job_id}/cancel")
+async def download_cancel(job_id: str):
+    return {"ok": get_manager().cancel(job_id)}
+
+
+@app.post("/api/downloads/clear")
+async def download_clear():
+    get_manager().clear_finished()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- generation (studio)
+
+@app.post("/api/generate")
+async def generate(req: Request):
+    body = await req.json()
+    tid = body.get("template")
+    if tid not in catalog.entries:
+        raise HTTPException(404, "unknown model")
+    images = [media_path(r) for r in body.get("images", []) if r]
+    images = [p for p in images if p]
+    values = {k: body.get(k) for k in ("prompt", "negative_prompt", "width", "height", "seed", "steps", "cfg", "seconds", "fps", "length", "turbo",
+                                       "category", "reprompt")}
+    count = max(1, min(int(body.get("count") or 1), 8))
+    jobs = []
+    for i in range(count):
+        v = dict(values)
+        if v.get("seed") not in (None, "", -1) and i:
+            v["seed"] = int(v["seed"]) + i
+        jobs.append(generator.start(tid, v, images, source="studio").public())
+    return {"jobs": jobs}
+
+
+@app.get("/api/generate/jobs")
+async def generate_jobs():
+    return {"jobs": generator.list()}
+
+
+@app.get("/api/generate/events")
+async def generate_events():
+    q = generator.subscribe()
+
+    async def gen():
+        try:
+            while True:
+                try:
+                    yield await asyncio.wait_for(q.get(), 15)
+                except asyncio.TimeoutError:
+                    yield {"type": "ping"}
+        finally:
+            generator.unsubscribe(q)
+    return sse(gen())
+
+
+@app.post("/api/generate/{job_id}/cancel")
+async def generate_cancel(job_id: str):
+    await generator.cancel(job_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- gallery & files
+
+@app.get("/api/gallery")
+async def gallery(kind: str = "", q: str = ""):
+    items = gallery_list()
+    if kind:
+        items = [i for i in items if i.get("kind") == kind]
+    if q:
+        ql = q.lower()
+        items = [i for i in items if ql in (i.get("prompt") or "").lower() or ql in (i.get("model") or "").lower()]
+    return {"items": items}
+
+
+@app.delete("/api/gallery/{gid}")
+async def gallery_remove(gid: str):
+    return {"ok": gallery_delete(gid)}
+
+
+@app.get("/media/gallery/{name}")
+async def gallery_file(name: str):
+    p = (config.GALLERY_DIR / name).resolve()
+    if p.parent != config.GALLERY_DIR.resolve() or not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, headers={"Cache-Control": "max-age=31536000, immutable"})
+
+
+@app.get("/media/uploads/{name}")
+async def upload_file(name: str):
+    p = (config.UPLOADS_DIR / name).resolve()
+    if p.parent != config.UPLOADS_DIR.resolve() or not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.get("/api/sandbox/{chat_id}/{name}")
+async def sandbox_file(chat_id: str, name: str):
+    base = (config.SANDBOX_DIR / chat_id).resolve()
+    p = (base / name).resolve()
+    if p.parent != base or not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.post("/api/uploads")
+async def uploads(files: list[UploadFile] = File(...)):
+    out = []
+    for f in files:
+        ext = Path(f.filename or "file").suffix.lower()[:10]
+        aid = "att_" + uuid.uuid4().hex[:10]
+        dest = config.UPLOADS_DIR / f"{aid}{ext}"
+        with open(dest, "wb") as fh:
+            shutil.copyfileobj(f.file, fh)
+        mime = f.content_type or mimetypes.guess_type(f.filename or "")[0] or ""
+        item = {"id": aid, "name": f.filename, "file": dest.name, "size": dest.stat().st_size, "url": f"/media/uploads/{dest.name}"}
+        if mime.startswith("image/"):
+            item["kind"] = "image"
+        elif ext in TEXT_EXT or mime.startswith("text/"):
+            item["kind"] = "text"
+            item["text"] = dest.read_text(errors="replace")[:200_000]
+        elif ext == ".pdf":
+            item["kind"] = "file"
+            item["text"] = _pdf_text(dest)
+            if item["text"]:
+                item["kind"] = "text"
+        else:
+            item["kind"] = "file"
+        out.append(item)
+    return {"files": out}
+
+
+def _pdf_text(p: Path) -> str:
+    try:
+        from pypdf import PdfReader
+        r = PdfReader(str(p))
+        return "\n\n".join((pg.extract_text() or "") for pg in r.pages[:200])[:200_000]
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------- chats
+
+@app.get("/api/chats")
+async def chat_list():
+    chats.purge_temporary(older_than=24 * 3600)
+    items = chats.list_all()
+    for c in items:
+        c["running"] = bool(agent.get_active(c["id"]))
+    return {"chats": items}
+
+
+@app.post("/api/chats")
+async def chat_new(req: Request):
+    body = await req.json()
+    s = config.load()
+    settings = body.get("settings") or {}
+    if body.get("mode") == "code" and not settings.get("workspace"):
+        settings["workspace"] = s.get("workspace")
+    c = chats.new(body.get("mode", "chat"), body.get("model") or s.get("default_model", ""), body.get("title", ""), settings,
+                  temporary=bool(body.get("temporary")))
+    return c
+
+
+@app.get("/api/chats/{cid}")
+async def chat_get(cid: str):
+    c = chats.get(cid)
+    if not c:
+        raise HTTPException(404)
+    r = agent.get_active(cid)
+    c["active_run"] = {"id": r.id, "seq": len(r.events)} if r else None
+    return c
+
+
+@app.patch("/api/chats/{cid}")
+async def chat_patch(cid: str, req: Request):
+    c = chats.get(cid)
+    if not c:
+        raise HTTPException(404)
+    body = await req.json()
+    for k in ("title", "model", "pinned", "mode"):
+        if k in body:
+            c[k] = body[k]
+    if "settings" in body:
+        c["settings"] = {**c.get("settings", {}), **body["settings"]}
+    chats.save(c)
+    return c
+
+
+@app.delete("/api/chats/{cid}")
+async def chat_delete(cid: str):
+    agent.stop(cid)
+    return {"ok": chats.delete(cid)}
+
+
+@app.post("/api/chats/{cid}/send")
+async def chat_send(cid: str, req: Request):
+    body = await req.json()
+    c = chats.get(cid)
+    if not c:
+        raise HTTPException(404)
+    if body.get("model") and body["model"] != c.get("model"):
+        c["model"] = body["model"]
+        chats.save(c)
+    user_msg = None
+    if not body.get("regenerate"):
+        user_msg = {"id": uuid.uuid4().hex[:10], "role": "user", "content": body.get("content", ""),
+                    "attachments": body.get("attachments", []), "created": time.time()}
+        for a in user_msg["attachments"]:
+            a.pop("b64", None)
+    else:
+        # drop the last assistant reply and answer the last user message again
+        while c["messages"] and c["messages"][-1].get("role") == "assistant":
+            c["messages"].pop()
+        chats.save(c)
+    if body.get("edit_from"):
+        idx = next((i for i, m in enumerate(c["messages"]) if m.get("id") == body["edit_from"]), None)
+        if idx is not None:
+            c["messages"] = c["messages"][:idx]
+            chats.save(c)
+    try:
+        run = await agent.start(cid, user_msg)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"run": run.id, "user": user_msg}
+
+
+@app.get("/api/runs/{run_id}/events")
+async def run_events(run_id: str, start: int = 0):
+    r = agent.runs.get(run_id)
+    if not r:
+        raise HTTPException(404)
+    return sse(r.stream(start))
+
+
+@app.post("/api/chats/{cid}/stop")
+async def chat_stop(cid: str):
+    return {"ok": agent.stop(cid)}
+
+
+# ---------------------------------------------------------------- speech (Breeze TTS 2, Qwen3-TTS)
+
+@app.get("/api/tts")
+async def tts_status():
+    return await tts.overview()
+
+
+@app.post("/api/tts/speak")
+async def tts_speak(req: Request):
+    """Speak text and keep the clip in the gallery."""
+    b = await req.json()
+    try:
+        return await tts.speak_to_gallery((b.get("text") or "").strip(), b.get("voice"), b.get("instruction"),
+                                          b.get("cfg"), b.get("seed"), source=b.get("source") or "studio",
+                                          model=b.get("model"), language=b.get("language"))
+    except tts.TTSError as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@app.post("/api/tts/say")
+async def tts_say(req: Request):
+    """Speak text and play it right away (Read aloud in Chat); nothing is saved."""
+    b = await req.json()
+    text = tts.speakable(b.get("text") or "") if b.get("markdown") else (b.get("text") or "").strip()
+    try:
+        wav, info = await tts.synthesize(text[:6000], b.get("voice") or config.get("tts_voice"), b.get("instruction"),
+                                         model=b.get("model"), language=b.get("language"))
+    except tts.TTSError as e:
+        raise HTTPException(409, str(e)) from None
+    return Response(wav, media_type="audio/wav", headers={"X-Seconds": str(info["seconds"]), "Cache-Control": "no-store"})
+
+
+@app.post("/api/tts/voices")
+async def tts_add_voice(name: str = Form(...), transcript: str = Form(""), instruction: str = Form(""),
+                        audio: UploadFile | None = File(None), from_gallery: str = Form("")):
+    """A cloned voice: an uploaded clip and its words, or a clip already in the gallery."""
+    try:
+        if from_gallery:
+            meta = gallery_get(from_gallery)
+            if not meta or meta.get("kind") != "audio":
+                raise tts.TTSError("That gallery item isn't a speech clip.")
+            data, words = tts.reference_from_clip((config.GALLERY_DIR / meta["file"]).read_bytes(), meta.get("segments"), meta.get("prompt") or "")
+            transcript = transcript or words
+        elif audio is not None:
+            data = await audio.read()
+            if (audio.filename or "").lower().endswith(".wav"):
+                data, _ = tts.reference_from_clip(data, None, transcript)  # refuses clips over 20 s
+        else:
+            raise tts.TTSError("Add a clip of the voice, or pick one from the gallery.")
+        if len(data) > 30 * 1024 * 1024:
+            raise tts.TTSError("Keep the voice clip short: 5 to 20 seconds of clean speech.")
+        return tts.add_voice(name, data, transcript, instruction)
+    except tts.TTSError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.delete("/api/tts/voices/{vid}")
+async def tts_delete_voice(vid: str):
+    return {"ok": tts.delete_voice(vid)}
+
+
+@app.post("/api/tts/stop")
+async def tts_stop():
+    return {"ok": tts.stop()}
+
+
+@app.post("/api/chats/{cid}/compact")
+async def chat_compact(cid: str):
+    """Summarise the conversation so far so the model starts the next reply from the summary."""
+    try:
+        part = await agent.compact_now(cid)
+    except KeyError:
+        raise HTTPException(404) from None
+    except (RuntimeError, ValueError, ollama.OllamaError) as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True, "before": part.get("before"), "after": part.get("after")}
+
+
+@app.post("/api/runs/{run_id}/approve")
+async def run_approve(run_id: str, req: Request):
+    body = await req.json()
+    return {"ok": agent.answer_approval(run_id, body.get("id"), body.get("decision", "deny"))}
+
+
+# ---------------------------------------------------------------- memory
+
+@app.get("/api/memory")
+async def memory():
+    return {"items": load_memories()}
+
+
+@app.delete("/api/memory/{mid}")
+async def memory_delete(mid: int):
+    save_memories([m for m in load_memories() if m.get("id") != mid])
+    return {"ok": True}
+
+
+@app.post("/api/memory")
+async def memory_add(req: Request):
+    body = await req.json()
+    items = load_memories()
+    items.append({"id": int(time.time() * 1000), "text": (body.get("text") or "")[:500], "created": time.time()})
+    save_memories(items)
+    return {"items": items}
+
+
+# ---------------------------------------------------------------- project files (code mode)
+
+def _ws_path(root: str, path: str = "") -> tuple[Path, Path]:
+    base = Path(root or config.get("workspace")).expanduser().resolve()
+    p = (base / path).resolve() if path else base
+    if p != base and base not in p.parents:
+        raise HTTPException(400, "outside project")
+    return base, p
+
+
+@app.get("/api/fs/tree")
+async def fs_tree(root: str = "", path: str = ""):
+    base, p = _ws_path(root, path)
+    if not p.exists():
+        base.mkdir(parents=True, exist_ok=True)
+    if not p.is_dir():
+        raise HTTPException(400, "not a folder")
+    items = []
+    try:
+        for e in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+            if e.name in (".git", "node_modules", "__pycache__", ".venv", "venv", ".DS_Store"):
+                continue
+            items.append({"name": e.name, "path": str(e.relative_to(base)), "dir": e.is_dir(),
+                          "size": e.stat().st_size if e.is_file() else None})
+    except OSError as e:
+        raise HTTPException(400, str(e))
+    return {"root": str(base), "path": str(p.relative_to(base)) if p != base else "", "items": items}
+
+
+@app.get("/api/fs/file")
+async def fs_file(path: str, root: str = ""):
+    base, p = _ws_path(root, path)
+    if not p.is_file():
+        raise HTTPException(404)
+    if p.stat().st_size > 3_000_000:
+        return {"path": path, "binary": True, "size": p.stat().st_size}
+    data = p.read_bytes()
+    if b"\0" in data[:8000]:
+        return {"path": path, "binary": True, "size": len(data)}
+    return {"path": path, "content": data.decode(errors="replace"), "size": len(data)}
+
+
+@app.put("/api/fs/file")
+async def fs_save(req: Request):
+    body = await req.json()
+    base, p = _ws_path(body.get("root", ""), body["path"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body.get("content", ""))
+    return {"ok": True}
+
+
+@app.get("/api/fs/raw")
+async def fs_raw(path: str, root: str = ""):
+    base, p = _ws_path(root, path)
+    if not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.get("/api/fs/browse")
+async def fs_browse(path: str = ""):
+    """Folder picker for choosing a project."""
+    p = Path(path).expanduser() if path else Path.home()
+    p = p.resolve()
+    if not p.is_dir():
+        raise HTTPException(400, "not a folder")
+    dirs = []
+    try:
+        for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+            if e.is_dir() and not e.name.startswith("."):
+                dirs.append({"name": e.name, "path": str(e)})
+    except PermissionError:
+        pass
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None, "dirs": dirs[:500],
+            "is_project": any((p / m).exists() for m in (".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "requirements.txt"))}

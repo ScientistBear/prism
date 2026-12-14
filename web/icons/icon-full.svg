@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b1f3a"/>
+      <stop offset="1" stop-color="#0a0b14"/>
+    </linearGradient>
+    <linearGradient id="prism" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#7c9cff"/>
+      <stop offset="0.45" stop-color="#c58bff"/>
+      <stop offset="0.8" stop-color="#ff8bb5"/>
+      <stop offset="1" stop-color="#ffd27a"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".55"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".25"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".62" r=".5">
+      <stop offset="0" stop-color="#c58bff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#c58bff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <rect width="256" height="256" fill="url(#glow)"/>
+  <path d="M128 54 200 190H56Z" fill="url(#prism)"/>
+  <path d="M128 54 200 190H56Z" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M128 54 92 190" stroke="#fff" stroke-opacity=".28" stroke-width="3"/>
+</svg>

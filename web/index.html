@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-wallpaper="aurora">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0b0d16" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Prism" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+  <title>Prism</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c9cff'/%3E%3Cstop offset='.5' stop-color='%23c58bff'/%3E%3Cstop offset='1' stop-color='%23ff8bb5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 3 29 27H3Z' fill='url(%23g)'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/vendor/hljs.css" />
+  <link rel="stylesheet" href="/static/css/app.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "preact": "/static/vendor/preact.module.js",
+      "preact/hooks": "/static/vendor/hooks.module.js",
+      "htm": "/static/vendor/htm.module.js",
+      "marked": "/static/vendor/marked.esm.js",
+      "dompurify": "/static/vendor/purify.es.mjs",
+      "highlight": "/static/vendor/highlight.min.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

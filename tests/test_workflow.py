@@ -1,0 +1,178 @@
+"""Template conversion: every official image/video template should become a valid API prompt."""
+import json
+from pathlib import Path
+
+import pytest
+
+from prism import catalog, config, workflow as W
+
+OI_CACHE = Path(__file__).resolve().parent.parent / "data" / "cache" / "object_info.json"
+
+
+def _oi():
+    if not OI_CACHE.exists():
+        pytest.skip("needs data/cache/object_info.json (start Prism once with ComfyUI)")
+    return json.loads(OI_CACHE.read_text())
+
+
+def _templates():
+    td = catalog.templates_dir()
+    if not td:
+        pytest.skip("ComfyUI workflow templates not installed")
+    index = json.loads((td / "index.json").read_text())
+    for cat in index:
+        if cat.get("title") in ("Image", "Video", "Image Tools", "Video Tools"):
+            for t in cat["templates"]:
+                if t.get("openSource") is not False:
+                    yield td, t["name"]
+
+
+def test_most_templates_convert_and_validate():
+    oi = _oi()
+    ok, bad = 0, []
+    for td, name in _templates():
+        wf = json.loads((td / f"{name}.json").read_text())
+        try:
+            flat = W.convert(wf, oi)
+        except W.ConvertError:
+            bad.append(name)
+            continue
+        if flat.prompt and not W.validate(flat.prompt, oi):
+            ok += 1
+        else:
+            bad.append(name)
+    assert ok >= 190, f"only {ok} templates validated; failing: {bad[:20]}"
+
+
+def test_known_template_params():
+    oi = _oi()
+    td = catalog.templates_dir()
+    if not td or not (td / "video_wan2_2_5B_ti2v.json").exists():
+        pytest.skip("template missing")
+    wf = json.loads((td / "video_wan2_2_5B_ti2v.json").read_text())
+    flat = W.convert(wf, oi)
+    p = W.find_params(flat, oi)
+    for k in ("prompt", "negative_prompt", "width", "height", "length", "fps", "seed", "steps"):
+        assert k in p, k
+    out = W.apply_params(flat.prompt, p, {"prompt": "a red fox", "width": 640, "height": 352, "seed": 7})
+    texts = [n["inputs"].get("text") for n in out.values() if n["class_type"] == "CLIPTextEncode"]
+    assert "a red fox" in texts
+    # the bypassed start-image loader is only part of the graph when asked for
+    assert not any(n["class_type"] == "LoadImage" for n in flat.prompt.values())
+    flat2 = W.convert(wf, oi, enable=set(flat.bypassed_images))
+    assert any(n["class_type"] == "LoadImage" for n in flat2.prompt.values())
+
+
+def test_widget_mapping_handles_seed_control_and_new_widgets():
+    info = {"input": {"required": {
+        "seed": ["INT", {"default": 0, "control_after_generate": True}],
+        "steps": ["INT", {"default": 20, "min": 1, "max": 100}],
+        "mode": [["a", "b"], {"default": "a"}],
+        "added_later": ["BOOLEAN", {"default": True}],
+        "cfg": ["FLOAT", {"default": 7.0}],
+    }}, "input_order": {"required": ["seed", "steps", "mode", "added_later", "cfg"]}}
+    got = W._map_widgets(info, [123, "randomize", 30, "b", 4.5])
+    assert got == {"seed": 123, "steps": 30, "mode": "b", "added_later": True, "cfg": 4.5}
+
+
+def test_multi_type_widget_keeps_later_values_in_place():
+    # LTX's empty audio latent: frame_rate accepts "FLOAT,INT" and is a FLOAT widget. Missing it
+    # shifted the saved 25 fps into batch_size, which crashed every LTX video.
+    info = {"input": {"required": {
+        "frames_number": ["INT", {"default": 97, "min": 1, "max": 1000}],
+        "frame_rate": ["FLOAT,INT", {"default": 25.0, "widgetType": "FLOAT", "min": 1.0, "max": 1000.0}],
+        "batch_size": ["INT", {"default": 1, "min": 1, "max": 4096}],
+        "audio_vae": ["VAE", {}],
+    }}}
+    assert W._map_widgets(info, [97, 25, 1]) == {"frames_number": 97, "frame_rate": 25, "batch_size": 1}
+    # a multi-type input without a widgetType is only a socket
+    sock = {"input": {"required": {"bboxes": ["BOUNDING_BOX,ARRAY,STRING", {}], "width": ["INT", {"default": 1024}]}}}
+    assert W._map_widgets(sock, [512]) == {"width": 512}
+
+
+def test_size_feeding_a_derived_input_is_set_once():
+    # LTX runs its first pass at half size: the latent's width is wired to width/2 of the real knob.
+    # Setting the latent directly as well would double the final size after the 2x upscaler.
+    prompt = {
+        "w": {"class_type": "PrimitiveInt", "inputs": {"value": 1024}},
+        "half": {"class_type": "ComfyMathExpression", "inputs": {"expression": "a/2", "values.a": ["w", 0]}},
+        "lat": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": ["half", 1], "height": 512, "length": 97, "batch_size": 1}},
+    }
+    targets = {"w"}
+    assert W._fed_by(prompt, prompt["lat"]["inputs"]["width"], targets)
+    assert not W._fed_by(prompt, prompt["lat"]["inputs"]["height"], targets)
+
+
+def test_ltx_template_maps_to_a_valid_prompt():
+    oi = _oi()
+    td = catalog.templates_dir()
+    p = td / "video_ltx2_5_t2v.json" if td else None
+    if not p or not p.exists():
+        pytest.skip("LTX-2.5 template not installed")
+    flat = W.convert(json.loads(p.read_text()), oi)
+    audio = [n for n in flat.prompt.values() if n["class_type"] == "LTXVEmptyLatentAudio"]
+    assert audio and all(n["inputs"].get("batch_size") == 1 for n in audio)
+    params = W.find_params(flat, oi)
+    assert all(not isinstance(flat.prompt[f]["inputs"].get(nm), list) or flat.prompt[f]["class_type"] == "PrimitiveInt"
+               for f, nm in params["width"].targets)
+    assert {flat.prompt[f]["class_type"] for f, _ in params["length"].targets} >= {"EmptyLTXVLatentVideo", "LTXVEmptyLatentAudio"}
+
+
+def test_subgraph_label_beats_its_generic_name():
+    # FLUX 3's negative prompt input is named "text" but labelled "negative_prompt"
+    assert W._match_synonym({"negative_prompt"}) == "negative_prompt"
+    assert W._match_synonym({"positive_prompt"}) == "prompt"
+    assert W._match_synonym({"text"}) == "prompt"
+    oi = _oi()
+    td = catalog.templates_dir()
+    p = td / "image_flux3_klein_t2i.json" if td else None
+    if not p or not p.exists():
+        pytest.skip("FLUX 3 template not installed")
+    flat = W.convert(json.loads(p.read_text()), oi)
+    params = W.find_params(flat, oi)
+    neg = {f for f, _ in params.get("negative_prompt", W.ParamInfo(targets=[])).targets}
+    assert not ({f for f, _ in params["prompt"].targets} & neg)
+    assert all(flat.prompt[f]["class_type"] != "CLIPTextEncode" or "Negative" not in flat.prompt[f]["_meta"]["title"]
+               for f, _ in params["prompt"].targets)
+
+
+def test_audio_templates_get_sound_or_music_tasks():
+    from prism import catalog
+    assert catalog._task(["Text to Audio"], "audio", "none") == "sound"
+    assert catalog._task(["Text to Music"], "audio", "none") == "music"
+    assert catalog._task(["Music Cover"], "audio", "required") == "audio-other"
+    assert W._match_synonym({"user_input"}) == "prompt"
+    assert W._match_synonym({"reprompt_category"}) == "category"
+    assert W._match_synonym({"duration"}) == "duration"
+
+
+def test_fibo_edit_runs_on_the_older_text_node_and_keeps_its_enhancer():
+    import json as _json
+    from prism.generate import _with_negative
+    cache = config.ROOT / "data" / "cache" / "object_info.json"
+    if not cache.exists():
+        pytest.skip("needs ComfyUI's node list")
+    oi = {k: v for k, v in _json.loads(cache.read_text()).items() if k != "TextGenerateV2"}
+    if "TextEncodeFibo2" not in oi:
+        pytest.skip("this ComfyUI has no Fibo 2.0")
+    wf = _json.loads((config.ROOT / "workflows" / "image_fibo2_edit_dev_pe.json").read_text())
+    flat = W.convert(wf, oi)
+    assert W.validate(flat.prompt, oi) == []
+    gen = next(n for n in flat.prompt.values() if n["class_type"] == "TextGenerate")
+    assert isinstance(gen["inputs"]["image"], list) and gen["inputs"]["sampling_mode.temperature"] == 0.3
+    params = W.find_params(flat, oi)
+    out = W.apply_params(flat.prompt, params, {"prompt": "make the hat blue", "reprompt": False})
+    assert out["13"]["inputs"]["value"] == "make the hat blue" and isinstance(out["4"]["inputs"]["prompt"], list)
+    assert out["15"]["inputs"]["switch"] is False
+    neg = _json.loads(_with_negative(params["negative_prompt"].default, "blurry"))
+    assert neg["short_description"] == "blurry" and neg["objects"]
+    assert _with_negative("", "blurry") == "blurry"
+
+
+def test_plain_lists_are_wrapped_and_example_boxes_dropped():
+    prompt = {"1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+              "2": {"class_type": "CreateBoundingBoxes", "inputs": {"background": ["1", 0], "editor_state": [{"x": 1, "metadata": {"desc": "dress"}}]}},
+              "3": {"class_type": "Other", "inputs": {"points": [[1, 2], [3, 4]]}}}
+    W._substitute_frontend_nodes(prompt)
+    assert prompt["2"]["inputs"] == {"background": ["1", 0], "editor_state": {"__value__": []}}
+    assert prompt["3"]["inputs"]["points"] == {"__value__": [[1, 2], [3, 4]]}

@@ -1,0 +1,295 @@
+import { html, useState, useEffect, useStore, store, api, cls, Icon, toast, copyText, fmtTokens, fmtBytes } from './lib.js';
+import { Glass, Button, IconButton, Toggle, Slider, Select, Segmented, Field, Progress, Spinner, EFFORTS, ask, Masonry } from './components.js';
+import { applyAppearance, refreshModels, refreshChats } from './app.js';
+import { DlStatus } from './models.js';
+
+const GB = 1073741824;
+const refreshStatus = async () => { try { store.set({ status: await api.get('/api/status', { quiet: true }) }); } catch { /* offline */ } };
+const refreshSystem = async () => { try { store.set({ system: await api.get('/api/system', { quiet: true }) }); } catch { /* offline */ } };
+
+function Meter({ label, used, total, detail, warn = 0.9 }) {
+  const v = total ? used / total : 0;
+  return html`<div class="meter">
+    <div class="meter-top"><span>${label}</span><b>${total ? `${(used / GB).toFixed(1)} / ${(total / GB).toFixed(0)} GB` : '—'}</b></div>
+    <div class=${cls('meter-bar', v > warn && 'hot')}><div style=${`width:${Math.min(100, v * 100).toFixed(1)}%`} /></div>
+    ${detail && html`<small>${detail}</small>`}
+  </div>`;
+}
+
+// What the computer is doing: memory, what's running and what's holding the graphics card.
+function SystemPanel({ speech, onSpeech }) {
+  const sys = useStore((x) => x.system);
+  const chats = useStore((x) => x.chats).filter((c) => c.running);
+  const gens = useStore((x) => x.genJobs).filter((g) => ['queued', 'running'].includes(g.status));
+  const dls = useStore((x) => x.downloads).filter((d) => ['queued', 'running'].includes(d.status));
+  const [busy, setBusy] = useState('');
+  const gpu = sys?.gpu?.gpus?.[0];
+  const ram = sys?.ram;
+  const loaded = sys?.running || [];
+  const talking = (speech?.models || []).filter((m) => m.up);
+  const unload = async (name) => {
+    setBusy(name);
+    try { await api.post('/api/llm/unload', { name }); } catch { /* toasted */ } finally { setBusy(''); setTimeout(refreshSystem, 600); }
+  };
+  const stopSpeech = async () => { setBusy('speech'); try { await api.post('/api/tts/stop'); } finally { setBusy(''); onSpeech(); setTimeout(refreshSystem, 800); } };
+  const free = async () => {
+    setBusy('free');
+    try { const r = await api.post('/api/vram/free'); toast(r.unloaded.length ? `Freed video memory and unloaded ${r.unloaded.join(', ')}` : 'Video memory freed', 'ok'); } finally { setBusy(''); refreshSystem(); }
+  };
+  const holding = loaded.length || sys?.comfy_vram || talking.length;
+  return html`<${Glass} class="panel ctl-card" bezel=${20}>
+    <h3><${Icon} name="cpu" size=${16} /> ${gpu ? gpu.name : 'This computer'}</h3>
+    ${gpu ? html`<${Meter} label="Video memory" used=${gpu.vram_used * 1048576} total=${gpu.vram_total * 1048576} detail=${`GPU ${gpu.util}% busy · ${gpu.temp}°C`} />`
+      : html`<p class="desc">${sys ? 'No NVIDIA GPU found.' : 'Reading…'}</p>`}
+    ${ram?.total && html`<${Meter} label="System memory" used=${ram.total - ram.available} total=${ram.total} />`}
+    ${(chats.length > 0 || gens.length > 0 || dls.length > 0) && html`<div class="ctl-sub">Running now</div>
+      ${chats.map((c) => html`<div class="ctl-row" key=${c.id}>
+        <${Spinner} size=${15} />
+        <a class="grow" href=${`#/${c.mode}/${c.id}`}><b>${c.title}</b><small>${c.mode === 'code' ? 'Code agent' : 'Chat'} is replying</small></a>
+        <${Button} size="sm" variant="ghost" icon="x" onClick=${async () => { await api.post(`/api/chats/${c.id}/stop`); setTimeout(refreshChats, 500); }}>Stop</${Button}>
+      </div>`)}
+      ${gens.map((g) => html`<div class="ctl-row col" key=${g.id}>
+        <div class="ctl-row-in"><${Icon} name=${g.kind === 'video' ? 'film' : g.kind === '3d' ? 'box' : 'image'} size=${15} />
+          <div class="grow"><b>${g.prompt || g.title}</b><small>${g.title} · ${g.stage}</small></div>
+          <${Button} size="sm" variant="ghost" icon="x" onClick=${() => api.post(`/api/generate/${g.id}/cancel`)}>Cancel</${Button}></div>
+        <${Progress} value=${g.progress} indeterminate=${g.status === 'queued'} small />
+      </div>`)}
+      ${dls.map((d) => html`<div class="ctl-row col" key=${d.id}>
+        <div class="ctl-row-in"><${Icon} name="download" size=${15} /><div class="grow"><b>${d.title}</b></div>
+          <${Button} size="sm" variant="ghost" icon="x" onClick=${async () => { if (await ask({ title: `Cancel the ${d.title} download?`, body: 'You can start it again from Models.', ok: 'Cancel download', cancel: 'Keep downloading', danger: true, icon: 'x' })) api.post(`/api/downloads/${d.id}/cancel`); }}>Cancel</${Button}></div>
+        <${DlStatus} job=${d} />
+      </div>`)}`}
+    ${holding ? html`<div class="ctl-sub">On the graphics card</div>` : ''}
+    ${loaded.map((m) => {
+      const onGpu = m.size ? m.vram / m.size : 1;
+      return html`<div class="ctl-row" key=${'r' + m.name}>
+        <span class="ctl-live" />
+        <div class="grow"><b>${m.name}</b>
+          <small>${fmtBytes(m.size)} · ${onGpu > 0.99 ? 'all on GPU' : `${Math.round(onGpu * 100)}% on GPU`}${m.context ? ` · ${Math.round(m.context / 1024)}K context` : ''}</small></div>
+        <${Button} size="sm" variant="ghost" loading=${busy === m.name} onClick=${() => unload(m.name)}>Unload</${Button}>
+      </div>`;
+    })}
+    ${sys?.comfy_vram > 0 && html`<div class="ctl-row"><span class="ctl-live" /><div class="grow"><b>ComfyUI</b><small>Holding ${fmtBytes(sys.comfy_vram)} for the last image or video model</small></div></div>`}
+    ${talking.map((m) => html`<div class="ctl-row" key=${m.id}><span class="ctl-live" /><div class="grow"><b>${m.model}</b><small>Speech engine${m.ours ? ', stops by itself after 10 idle minutes' : ''}</small></div>
+      ${m.ours && html`<${Button} size="sm" variant="ghost" loading=${busy === 'speech'} onClick=${stopSpeech}>Stop</${Button}>`}</div>`)}
+    <div class="ctl-actions"><${Button} size="sm" icon="cpu" loading=${busy === 'free'} onClick=${free}
+      title="Unload the chat model and clear ComfyUI's memory">Free all video memory</${Button}></div>
+  </${Glass}>`;
+}
+
+function EngineRow({ id, name, st, busyNow, extra, sub }) {
+  const [busy, setBusy] = useState(false);
+  const act = async (what) => {
+    if (what === 'stop' && busyNow && !(await ask({ title: `Stop ${name}?`, body: `It's busy right now (${busyNow}), and stopping it ends that work.`, ok: 'Stop anyway', danger: true, icon: 'stop' }))) return;
+    setBusy(true);
+    try {
+      const r = await api.post(`/api/engines/${id}/${what}`);
+      if (r && r.ok === false) toast(r.error || `${name} didn't start`, 'error');
+    } catch { /* toasted */ } finally {
+      await refreshStatus(); await refreshSystem(); refreshModels(); setBusy(false);
+    }
+  };
+  const up = st?.up;
+  return html`<div class="toggle-row">
+    <span class="toggle-text"><span><span class=${cls('status-dot', up && 'up')} /> ${name}</span>
+      <small>${st?.starting ? 'Starting…' : up ? extra || 'Running' : st?.error || 'Stopped'} · ${sub}</small></span>
+    ${up && !st?.ours ? html`<small class="muted" title="Prism only stops engines it started">Not started by Prism</small>`
+      : up ? html`<${Button} size="sm" variant="ghost" icon="x" loading=${busy} onClick=${() => act('stop')}>Stop</${Button}>`
+      : html`<${Button} size="sm" icon="play" loading=${busy || st?.starting} onClick=${() => act('start')}>Start</${Button}>`}
+  </div>`;
+}
+
+const ACCENTS = ['#7c9cff', '#a78bfa', '#f472b6', '#fb7185', '#fb923c', '#facc15', '#34d399', '#22d3ee', '#60a5fa', '#e5e7eb'];
+const WALLS = [
+  { id: 'aurora', label: 'Aurora', css: 'radial-gradient(circle at 20% 20%, #7c9cff, transparent 50%), radial-gradient(circle at 80% 30%, #c58bff, transparent 50%), radial-gradient(circle at 50% 90%, #2ad4c0, transparent 50%), #0b0d16' },
+  { id: 'mesh', label: 'Mesh', css: 'conic-gradient(from 210deg at 60% 40%, #1a1440, #0d2a4a, #2a0f3a, #1a1440)' },
+  { id: 'mono', label: 'Mono', css: 'radial-gradient(circle at 30% 30%, #777, transparent 55%), radial-gradient(circle at 70% 70%, #444, transparent 55%), #111' },
+];
+
+function RemotePanel() {
+  const st = useStore((x) => x.remote);
+  const [busy, setBusy] = useState(false);
+  const [port, setPort] = useState('');
+  const check = async () => {
+    try { const r = await api.get('/api/remote?refresh=1', { quiet: true }); store.set({ remote: r }); setPort(String(r.port)); } catch { /* offline */ }
+  };
+  useEffect(() => { check(); }, []);
+  const toggle = async (on) => {
+    if (!on && st.via_remote && !(await ask({ title: 'Turn off remote access?', body: "You're using Prism through Tailscale right now, so this ends your connection.", ok: 'Turn off', danger: true, icon: 'globe' }))) return;
+    setBusy(true);
+    try {
+      const r = await api.post(`/api/remote/${on ? 'enable' : 'disable'}`, on ? { port: Number(port) || st.port } : {});
+      store.set({ remote: { ...st, ...r } });
+      if (on) toast('Prism is on your tailnet', 'ok');
+    } catch { /* toasted */ } finally { setBusy(false); }
+  };
+  let body;
+  if (!st) body = html`<p class="desc">Checking Tailscale…</p>`;
+  else if (!st.installed) body = html`<p class="desc">Tailscale isn't installed on this computer. Install it from <a class="link" href="https://tailscale.com/download" target="_blank" rel="noopener">tailscale.com/download</a>, sign in, then check again.</p>
+    <${Button} size="sm" icon="refresh" onClick=${check}>Check again</${Button}>`;
+  else if (!st.running) body = html`<p class="desc">Tailscale isn't connected on this computer${st.state ? ` (${st.state})` : ''}. Sign in to it, then check again.</p>
+    <${Button} size="sm" icon="refresh" onClick=${check}>Check again</${Button}>`;
+  else body = html`
+    <${Toggle} label="Open Prism to my tailnet" disabled=${busy || (!st.https && !st.enabled)} checked=${st.enabled} onChange=${toggle}
+      hint=${st.enabled ? 'On. Only your own devices can open it.' : `Gives Prism the address https://${st.dns}:${port || st.port}`} />
+    ${!st.https && html`<p class="desc warn-text">HTTPS certificates are off for your tailnet. Turn on “HTTPS Certificates” on the DNS page of the Tailscale admin console, then check again.</p>`}
+    ${st.conflict && !st.enabled && html`<p class="desc warn-text">Port ${st.port} on your tailnet is already used by something else. Pick another port.</p>`}
+    ${st.enabled && st.url && html`<div class="remote-box">
+      <img class="remote-qr" src=${`/api/remote/qr.svg?u=${encodeURIComponent(st.url)}`} alt="QR code for the Prism address" width="132" height="132" />
+      <div class="remote-info">
+        <small>Scan it with your phone's camera, or open</small>
+        <a class="remote-url" href=${st.url} target="_blank" rel="noopener">${st.url.replace('https://', '')}</a>
+        <div class="remote-btns"><${Button} size="sm" icon="copy" onClick=${() => copyText(st.url)}>Copy link</${Button}></div>
+        <small>On an iPhone, Share → Add to Home Screen turns it into an app.</small>
+      </div>
+    </div>`}
+    <${Field} label="Port on your tailnet" hint="Not 443, 8443 or 10000: Tailscale Funnel can publish those to the internet." row>
+      <input class="input" type="number" min="1" max="65535" value=${port} disabled=${st.enabled || busy} style="width:100px"
+        onInput=${(e) => setPort(e.target.value)} onBlur=${() => api.put('/api/settings', { remote_port: Number(port) }).then(check).catch(() => {})} /></${Field}>
+    <p class="desc">Signed in as ${st.owner}${st.via_remote ? html` · <b>you're connected through Tailscale now</b>` : ''}. This computer has to be on, with Prism running.</p>`;
+  return html`<${Glass} class="panel" bezel=${20}>
+    <h3>Remote access</h3>
+    <p class="desc">Use Prism from your phone through Tailscale, over HTTPS, from devices signed in to your own account. Nothing is opened to the internet.</p>
+    ${body}
+  </${Glass}>`;
+}
+
+export function SettingsView() {
+  const s = useStore((x) => x.settings);
+  const status = useStore((x) => x.status);
+  const models = useStore((x) => x.models);
+  const viaRemote = useStore((x) => x.remote?.via_remote);
+  const [catalog, setCatalog] = useState([]);
+  const sys = useStore((x) => x.system);
+  const gens = useStore((x) => x.genJobs).filter((g) => ['queued', 'running'].includes(g.status));
+  const [speech, setSpeech] = useState(null);
+  const loadSpeech = () => api.get('/api/tts', { quiet: true }).then((r) => setSpeech(r.installed ? r : null)).catch(() => {});
+  useEffect(() => {
+    loadSpeech(); refreshStatus(); refreshSystem(); refreshChats();
+    // what's running changes without events: keep it fresh while Settings is open
+    const t = setInterval(() => { refreshStatus(); refreshChats(); loadSpeech(); }, 5000);
+    return () => clearInterval(t);
+  }, []);
+  const voices = speech?.voices || [];
+  const speechModels = (speech?.models || []).filter((m) => m.installed);
+  const [mem, setMem] = useState([]);
+  const [newMem, setNewMem] = useState('');
+  const [gallery, setGallery] = useState([]);
+  const [tok, setTok] = useState('');
+  useEffect(() => {
+    api.get('/api/media/catalog', { quiet: true }).then((r) => setCatalog(r.templates.filter((t) => t.ready))).catch(() => {});
+    api.get('/api/memory').then((r) => setMem(r.items));
+    api.get('/api/gallery?kind=image').then((r) => setGallery(r.items.slice(0, 7)));
+  }, []);
+  if (!s) return null;
+  const save = async (patch) => {
+    const next = await api.put('/api/settings', patch);
+    store.set({ settings: { ...s, ...next } });
+    if (patch.appearance) applyAppearance(next.appearance);
+  };
+  const ap = s.appearance || {};
+  const setAp = (patch) => { const a = { ...ap, ...patch }; applyAppearance(a); store.set({ settings: { ...s, appearance: a } }); save({ appearance: a }); };
+  const quit = async () => {
+    if (!(await ask({ title: 'Quit Prism?', body: 'This also stops Ollama and ComfyUI if Prism started them.', ok: 'Quit', danger: true, icon: 'stop' }))) return;
+    await api.post('/api/shutdown');
+    store.set({ stopped: true });
+  };
+  const imgModels = catalog.filter((t) => t.task === 't2i');
+  const vidModels = catalog.filter((t) => t.kind === 'video');
+  return html`<div class="page">
+    <${Glass} class="page-head" bezel=${18}><h2>Settings</h2><span class="sub">Saved automatically</span></${Glass}>
+    <div class="page-body"><${Masonry} class="settings-grid" min=${420} gap=${10}>
+
+      <${SystemPanel} speech=${speech} onSpeech=${loadSpeech} />
+
+      <${Glass} class="panel" bezel=${20}>
+        <h3>Appearance</h3>
+        <${Field} label="Theme" row><${Segmented} size="sm" value=${ap.theme || 'dark'} onChange=${(v) => setAp({ theme: v })}
+          options=${[{ value: 'dark', label: 'Dark', icon: 'moon' }, { value: 'light', label: 'Light', icon: 'sun' }, { value: 'system', label: 'Auto' }]} /></${Field}>
+        <div class="field"><span class="field-label">Accent</span><div class="swatches">
+          ${ACCENTS.map((c) => html`<button class=${cls('swatch', ap.accent === c && 'on')} style=${`background:${c};color:${c}`} onClick=${() => setAp({ accent: c })} />`)}
+          <label class="swatch" style=${`background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);cursor:pointer`} title="Custom colour"><input type="color" hidden value=${ap.accent} onChange=${(e) => setAp({ accent: e.target.value })} /></label>
+        </div></div>
+        <div class="field"><span class="field-label">Wallpaper<small>Or open any image in the Gallery and choose “Wallpaper”</small></span><div class="wallpapers">
+          ${WALLS.map((w) => html`<button class=${cls('wp', ap.wallpaper === w.id && 'on')} style=${`background:${w.css}`} title=${w.label} onClick=${() => setAp({ wallpaper: w.id })} />`)}
+          ${gallery.slice(0, 5).map((g) => { const u = `/media/gallery/${g.file}`; return html`<button class=${cls('wp', ap.wallpaper === u && 'on')} style=${`background-image:url('${u}')`} onClick=${() => setAp({ wallpaper: u })} />`; })}
+        </div></div>
+        <${Slider} label="Liquid glass" min=${0} max=${1.5} step=${0.05} value=${ap.glass ?? 1} format=${(v) => (v === 0 ? 'Off (frosted)' : `${Math.round(v * 100)}%`)}
+          onInput=${(v) => applyAppearance({ ...ap, glass: v })} onChange=${(v) => setAp({ glass: v })} />
+        <${Toggle} label="Animations" hint="Springy motion, drifting background" checked=${ap.motion !== false} onChange=${(v) => setAp({ motion: v })} />
+      </${Glass}>
+
+      <${Glass} class="panel" bezel=${20}>
+        <h3>Language model</h3>
+        <${Field} label="Default model"><${Select} value=${s.default_model} placeholder="First installed" options=${models.filter((m) => !m.embedding).map((m) => ({ value: m.name, label: m.name, hint: m.params }))} onChange=${(v) => save({ default_model: v })} /></${Field}>
+        <${Slider} label="Default context window" min=${11} max=${18} step=${1} value=${Math.round(Math.log2(s.num_ctx || 8192))} format=${(v) => `${fmtTokens(2 ** v)} tokens`}
+          onChange=${(v) => save({ num_ctx: 2 ** v })} onInput=${(v) => store.set({ settings: { ...s, num_ctx: 2 ** v } })} />
+        <${Slider} label="Temperature" min=${0} max=${1.5} step=${0.05} value=${s.temperature} format=${(v) => v.toFixed(2)} onInput=${(v) => store.set({ settings: { ...s, temperature: v } })} onChange=${(v) => save({ temperature: v })} />
+        <${Toggle} label="Thinking" hint="Let reasoning models think before they answer" checked=${s.think} onChange=${(v) => save({ think: v })} />
+        ${s.think && html`<div class="field field-row">
+          <span class="field-label">Thinking effort<small>For models that support it, like Qwen3.8 Flash. High double-checks everything and can think for many minutes.</small></span>
+          <${Segmented} size="sm" value=${s.think_effort || 'medium'} onChange=${(v) => save({ think_effort: v })} options=${EFFORTS} /></div>`}
+        <${Toggle} label="Auto-compact long conversations" hint="When the context window fills, trim old tool output, then have the model summarise the older part instead of forgetting it"
+          checked=${s.auto_compact !== false} onChange=${(v) => save({ auto_compact: v })} />
+        <${Field} label="Keep model loaded for" row><${Select} width=${180} value=${s.keep_alive} onChange=${(v) => save({ keep_alive: v })}
+          options=${['5m', '15m', '1h', '4h', '-1'].map((v) => ({ value: v, label: v === '-1' ? 'Forever' : v }))} /></${Field}>
+        <${Field} label="Max tool steps per reply" row><input class="input" type="number" min="1" max="100" value=${s.max_tool_rounds} style="width:90px" onChange=${(e) => save({ max_tool_rounds: Number(e.target.value) })} /></${Field}>
+        <label class="field"><span class="field-label">Global instructions<small>Added to every conversation</small></span>
+          <textarea class="input" rows="3" value=${s.system_prompt} onBlur=${(e) => save({ system_prompt: e.target.value })} placeholder="e.g. I'm a software engineer in Berlin. Use metric units." /></label>
+      </${Glass}>
+
+      <${Glass} class="panel" bezel=${20}>
+        <h3>Tools</h3>
+        <${Field} label="Shell commands (Code)" hint="When the agent wants to run a terminal command" row>
+          <${Segmented} size="sm" value=${s.shell_approval} onChange=${(v) => save({ shell_approval: v })} options=${[{ value: 'ask', label: 'Ask me' }, { value: 'auto', label: 'Just run' }]} /></${Field}>
+        <${Field} label="Python sandbox" row>
+          <${Segmented} size="sm" value=${s.python_approval} onChange=${(v) => save({ python_approval: v })} options=${[{ value: 'ask', label: 'Ask me' }, { value: 'auto', label: 'Just run' }]} /></${Field}>
+        <label class="field"><span class="field-label">SearXNG URL<small>Optional. Web search uses DuckDuckGo and others by default.</small></span>
+          <input class="input" value=${s.searxng_url} placeholder="http://localhost:8080" onBlur=${(e) => save({ searxng_url: e.target.value.trim() })} /></label>
+        <label class="field"><span class="field-label">Default project folder</span>
+          <input class="input" value=${s.workspace} onBlur=${(e) => save({ workspace: e.target.value.trim() })} /></label>
+      </${Glass}>
+
+      <${Glass} class="panel" bezel=${20}>
+        <h3>Image & video</h3>
+        <${Field} label="Default image model"><${Select} value=${s.default_image_model} placeholder="Best installed" options=${imgModels.map((t) => ({ value: t.id, label: t.title }))} onChange=${(v) => save({ default_image_model: v })} /></${Field}>
+        <${Field} label="Default video model"><${Select} value=${s.default_video_model} placeholder="Best installed" options=${vidModels.map((t) => ({ value: t.id, label: t.title }))} onChange=${(v) => save({ default_video_model: v })} /></${Field}>
+        ${speechModels.length > 1 && html`<${Field} label="Speech model" hint="Read aloud in Chat, and speech Chat makes for you"><${Select} value=${s.tts_model || speech.default} options=${speechModels.map((m) => ({ value: m.id, label: m.model, hint: m.id === 'qwen3' ? '10 languages, faster' : 'English and Chinese' }))} onChange=${(v) => save({ tts_model: v })} /></${Field}>`}
+        ${voices.length > 0 && html`<${Field} label="Default voice" hint=${speechModels.length > 1 ? 'Voices marked Qwen3-TTS always speak with Qwen3-TTS' : `${speech.model}: Read aloud in Chat, and speech Chat makes for you`}><${Select} value=${s.tts_voice || voices[0].id} options=${voices.map((v) => ({ value: v.id, label: v.name, hint: v.kind === 'speaker' ? 'Qwen3-TTS' : v.builtin ? 'Built-in' : v.ref_text ? 'Your voice' : 'Your voice · Qwen3-TTS only' }))} onChange=${(v) => save({ tts_voice: v })} /></${Field}>`}
+        <${Toggle} label="Smart VRAM swapping" hint="Unload the chat model before generating images and video, and the reverse. Needed on cards under 24 GB." checked=${s.smart_vram} onChange=${(v) => save({ smart_vram: v })} />
+        <${Field} label="Parallel connections per download" row><input class="input" type="number" min="1" max="16" value=${s.download_connections} style="width:90px" onChange=${(e) => save({ download_connections: Number(e.target.value) })} /></${Field}>
+        <label class="field"><span class="field-label">Hugging Face token<small>${s.hf_token_set ? 'A token is saved. Enter a new one to replace it.' : 'Only needed for gated models'}</small></span>
+          <div style="display:flex;gap:6px"><input class="input" type="password" value=${tok} placeholder="hf_…" onInput=${(e) => setTok(e.target.value)} />
+          <${Button} disabled=${!tok} onClick=${async () => { await save({ hf_token: tok }); setTok(''); toast('Token saved', 'ok'); }}>Save</${Button}></div></label>
+      </${Glass}>
+
+      <${Glass} class="panel" bezel=${20}>
+        <h3>Engines</h3>
+        <${EngineRow} id="ollama" name="Ollama" st=${status?.ollama} sub=${s.ollama_url.replace(/^https?:\/\//, '')}
+          busyNow=${(sys?.running || []).length ? 'a model is loaded' : ''} extra=${`Running${status?.ollama?.version ? ` v${status.ollama.version}` : ''}`} />
+        <${EngineRow} id="comfy" name="ComfyUI" st=${status?.comfy} sub=${s.comfy_url.replace(/^https?:\/\//, '')}
+          busyNow=${gens.length ? `${gens.length} generation${gens.length > 1 ? 's' : ''}` : ''} />
+        <label class="field"><span class="field-label">ComfyUI folder</span><input class="input" value=${s.comfy_dir} onBlur=${(e) => save({ comfy_dir: e.target.value.trim() })} /></label>
+        <${Toggle} label="Start and stop Ollama for me" checked=${s.manage_ollama} onChange=${(v) => save({ manage_ollama: v })} />
+        <${Toggle} label="Start and stop ComfyUI for me" checked=${s.manage_comfy} onChange=${(v) => save({ manage_comfy: v })} />
+        <${Field} label="KV cache precision" hint="q8_0 halves context memory with little quality loss. Applies when Prism starts Ollama." row>
+          <${Segmented} size="sm" value=${s.ollama_kv_cache} onChange=${(v) => save({ ollama_kv_cache: v })} options=${[{ value: 'f16', label: 'f16' }, { value: 'q8_0', label: 'q8' }, { value: 'q4_0', label: 'q4' }]} /></${Field}>
+        <${Toggle} label="Flash attention" hint="Faster, needed for a quantised KV cache" checked=${s.ollama_flash_attention} onChange=${(v) => save({ ollama_flash_attention: v })} />
+        ${!viaRemote && html`<div class="toggle-row"><span class="toggle-text"><span>Quit Prism</span><small>Stops Prism, and Ollama and ComfyUI if Prism started them. Start it again from the desktop icon.</small></span>
+          <${Button} size="sm" variant="danger" icon="x" onClick=${quit}>Quit</${Button}></div>`}
+      </${Glass}>
+
+      <${RemotePanel} />
+
+      <${Glass} class="panel" bezel=${20}>
+        <h3>Memory</h3><p class="desc">Things Prism remembers about you across conversations. It adds to this when you tell it something worth keeping.</p>
+        <div class="memory-list">${mem.map((m) => html`<div class="memory-item"><${Icon} name="memory" size=${14} /><span>${m.text}</span>
+          <${IconButton} icon="x" size=${14} title="Forget" onClick=${async () => { await api.del(`/api/memory/${m.id}`); setMem(mem.filter((x) => x.id !== m.id)); }} /></div>`)}
+          ${!mem.length && html`<small class="muted">Nothing yet.</small>`}</div>
+        <div style="display:flex;gap:6px;margin-top:10px"><input class="input" value=${newMem} placeholder="Add something to remember" onInput=${(e) => setNewMem(e.target.value)}
+          onKeyDown=${async (e) => { if (e.key === 'Enter' && newMem.trim()) { setMem((await api.post('/api/memory', { text: newMem.trim() })).items); setNewMem(''); } }} /></div>
+        <p class="desc" style="margin-top:14px">Shortcuts: <span class="kbd">Ctrl K</span> new chat · <span class="kbd">Ctrl \\</span> sidebar · <span class="kbd">Ctrl Enter</span> generate in Image and Video</p>
+      </${Glass}>
+    </${Masonry}></div>
+  </div>`;
+}
