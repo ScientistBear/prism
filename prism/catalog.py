@@ -296,6 +296,7 @@ class Catalog:
                 "needs_image": needs_image,
                 "image_count": max(len(images), 1 if needs_image == "optional" else 0),
                 "needs_video": "required" if videos else "none",
+                "image_labels": W.image_labels(flat, params["image"].targets) if "image" in params and len(params["image"].targets) > 1 else None,
                 "params": {k: {"default": _jsonable(v.default)} for k, v in params.items()},
                 "files": reqs,
             })

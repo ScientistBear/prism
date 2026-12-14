@@ -865,7 +865,46 @@ def find_params(flat: Flat, object_info: dict) -> dict[str, ParamInfo]:
         vals = {repr(prompt[f]["inputs"].get(nm)) for f, nm in params["cfg"].targets}
         if len(vals) > 1:
             params.pop("cfg")
+    # several pictures: a first frame before a last one, so one picture alone becomes the start
+    if "image" in params and len(params["image"].targets) > 1:
+        labels = image_labels(flat, params["image"].targets)
+        rank = lambda lb: 0 if re.search(r"first|start|front|begin", lb or "", re.I) else 2 if re.search(r"last|end", lb or "", re.I) else 1  # noqa: E731
+        order = sorted(range(len(labels)), key=lambda i: rank(labels[i]))
+        params["image"].targets = [params["image"].targets[i] for i in order]
     return params
+
+
+VIEW_WORDS = re.compile(r"\b(first|last|start|end|front|back|left|right|top|bottom|reference|style|subject|mask|face|pose)\b", re.I)
+
+
+def image_labels(flat: Flat, targets: list) -> list[str | None]:
+    """What each picture input is for: its node's title (\"Load First Frame\"), or the name of the input it feeds
+    (a multi-view 3D model's \"front\", \"left\"…). None when nothing says."""
+    prompt = flat.prompt
+    fwd = _links_of(prompt)
+    out = []
+    for fid, _ in targets:
+        title = str((prompt.get(fid, {}).get("_meta") or {}).get("title", ""))
+        t = re.sub(r"^\s*load\s+", "", title, flags=re.I).strip()
+        if t and t.lower() not in ("image", "loadimage", "load image"):
+            out.append(t[:1].upper() + t[1:].lower())
+            continue
+        label, frontier, seen = None, [fid], {fid}
+        for _ in range(4):
+            nxt = []
+            for f in frontier:
+                for dst, name in fwd.get(f, []):
+                    m = VIEW_WORDS.search(name.replace("_", " "))
+                    if m and not label:
+                        label = m.group(1).capitalize()
+                    if dst not in seen:
+                        seen.add(dst)
+                        nxt.append(dst)
+            if label:
+                break
+            frontier = nxt
+        out.append(label)
+    return out
 
 
 def apply_params(prompt: dict, params: dict[str, ParamInfo], values: dict[str, Any]) -> dict:

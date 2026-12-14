@@ -272,6 +272,7 @@ export function MediaView({ route }) {
   const [refineRes, setRefineRes] = useState(1024);
   const [noBg, setNoBg] = useState(true);
   const [video, setVideo] = useState(null);         // a video to edit or enhance
+  const [more, setMore] = useState([]);             // models that take several pictures: the 2nd, 3rd…
   const [keepGoing, setKeepGoing] = useState(true);  // endless video: the chat model writes on when your lines run out
   const [total, setTotal] = useState(0);             // and for how long (0: until you stop it)
   const pending = useRef(null);              // settings to restore once their model is picked (Remake)
@@ -331,13 +332,16 @@ export function MediaView({ route }) {
   const md = modes.find((x) => x.value === route.id) || modes[0];
   const mode = md?.mode || 'voice';
   const suggested = md?.suggest ? all.find((t) => t.id === md.suggest) : null;
-  const ready = md ? readyFor(md).sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title)) : [];
+  // endless video continues from one frame: models that need a first and last frame don't fit it
+  const ready = md ? readyFor(md).filter((t) => md.mode !== 'endless' || (t.image_count || 1) <= 1)
+    .sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title)) : [];
   // Sound: until you pick a model yourself, effects use the effects model and music the music one
   const wantsSfx = !['Music', 'Instrument'].includes(category ?? 'SFX');
   const soundFit = (t) => /sfx|soundeffect/i.test(t.family + t.title) === wantsSfx;
   const entry = ready.find((t) => t.id === tid) || (mode === 'sound' && ready.find(soundFit))
     || ready.find((t) => t.id === (mode === 'video' ? settings?.default_video_model : mode === 'endless' ? 'video_minimax_h3_i2v' : mode === '3d' ? '3d_trellis2_image_to_model' : settings?.default_image_model)) || ready[0];
   useEffect(() => { if (!pending.current) setTid(null); }, [md?.value]);
+  useEffect(() => setMore([]), [entry?.id]);
   useEffect(() => {
     if (!entry) return;
     const t = entry.params.turbo ? !!entry.params.turbo.default : null;
@@ -402,6 +406,14 @@ export function MediaView({ route }) {
   const needsImage = mode === 'endless' ? !textStart : entry?.needs_image === 'required';
   const acceptsImage = entry && entry.needs_image !== 'none';
   const needsVideo = entry?.needs_video === 'required';
+  const slots = mode === 'endless' ? 1 : Math.max(1, entry?.image_count || 1);
+  const slotLabel = (i) => {
+    const ls = entry?.image_labels || [];
+    const l = ls[i];
+    if (l) return ls.filter((x) => x === l).length > 1 ? `${l} ${ls.slice(0, i + 1).filter((x) => x === l).length}` : l;
+    return mode === '3d' ? ['Front', 'Left', 'Back', 'Right'][i] || `View ${i + 1}` : mode === 'edit' ? (i ? `Reference ${i}` : 'Image to edit')
+      : entry?.kind === 'video' ? (i ? `Frame ${i + 1}` : 'Start frame') : `Picture ${i + 1}`;
+  };
 
   const models3d = mode === 'refine3d' ? (recent || []).filter((r) => r.kind === '3d' && !deleted.includes(r.id)) : [];
   const target3d = models3d.find((r) => r.id === model3d) || models3d.find((r) => !r.untextured) || models3d[0];
@@ -419,7 +431,9 @@ export function MediaView({ route }) {
       await api.post('/api/generate', {
         template: entry.id, prompt, negative_prompt: entry.params.negative_prompt ? neg : undefined,
         width: size?.w, height: size?.h, steps, cfg, turbo: turbo ?? undefined, seed: seed === '' ? null : Number(seed), count,
-        seconds: (entry.kind === 'video' || isAudio) && seconds != null ? clampSec(seconds) : undefined, images: image ? [image.id] : [],
+        seconds: (entry.kind === 'video' || isAudio) && seconds != null ? clampSec(seconds) : undefined,
+        // pictures in their slots; an empty slot reuses the first picture
+        images: image ? [image, ...more.slice(0, slots - 1)].slice(0, 1 + more.slice(0, slots - 1).reduce((n, x, i) => (x ? i + 1 : n), 0)).map((x) => (x || image).id) : [],
         videos: needsVideo && video ? [video.id] : [],
         category: entry.params.category ? category ?? undefined : undefined, reprompt: entry.params.reprompt ? reprompt ?? undefined : undefined,
         ...d3, ...(mode === 'refine3d' ? { model3d: target3d.id, resolution: refineRes, remove_background: noBg } : {}),
@@ -496,7 +510,11 @@ export function MediaView({ route }) {
               : html`<div class="slider-note">No 3D models yet. Make one in Create first.</div>`}</div>`}
             ${needsVideo && html`<div class="field"><span class="field-label">${mode === 'vedit' ? 'Video to edit' : 'Video'}${mode === 'vedit' ? html`<${Info}>It edits up to ${entry.max_seconds || 10} s of the video. The result keeps its motion and shape.</${Info}>` : ''}</span>
               <${Dropzone} video value=${video} onChange=${setVideo} label=${mode === 'vedit' ? 'The video to change' : 'The video to work on'} /></div>`}
-            ${acceptsImage && html`<div class="field"><span class="field-label">${mode === 'video' || mode === 'endless' ? 'Start frame' : mode === '3d' || mode === 'refine3d' ? 'Picture of the object' : 'Input image'}${!needsImage ? html`<small>Optional</small>` : ''}
+            ${acceptsImage && slots > 1 && html`<div class="field"><span class="field-label">Pictures<${Info}>${entry.title.split(':')[0]} takes ${slots} pictures. The first is needed; empty ones reuse it.</${Info}></span>
+              <div class="dz-grid">${Array.from({ length: slots }, (_, i) => html`<div class="dz-slot" key=${i}><span class="dz-cap">${slotLabel(i)}</span>
+                <${Dropzone} value=${i ? more[i - 1] : image} label=${i ? 'Optional' : 'Drop or choose'}
+                  onChange=${(v) => (i ? setMore((m) => { const n = [...m]; n[i - 1] = v; return n; }) : setImage(v))} /></div>`)}</div></div>`}
+            ${acceptsImage && slots === 1 && html`<div class="field"><span class="field-label">${mode === 'video' || mode === 'endless' ? 'Start frame' : mode === '3d' || mode === 'refine3d' ? 'Picture of the object' : 'Input image'}${!needsImage ? html`<small>Optional</small>` : ''}
               ${mode === 'refine3d' && html`<${Info}>Leave it empty to use the picture the model was made from.</${Info}>`}</span>
               <${Dropzone} value=${image} onChange=${setImage} label=${mode === 'endless' ? 'The first clip starts from this picture' : mode === 'video' ? 'Animate an image' : mode === '3d' ? 'One object, plain background works best'
                 : mode === 'refine3d' ? (target3d?.inputs?.length ? 'Uses its own picture unless you add one' : 'Needed: a picture of this object') : 'Image to work on'} /></div>`}
