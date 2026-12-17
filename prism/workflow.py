@@ -922,6 +922,30 @@ def apply_params(prompt: dict, params: dict[str, ParamInfo], values: dict[str, A
     return out
 
 
+VIDEO_SOURCES = {"GetVideoComponents", "LoadVideo", "VHS_LoadVideo", "VHS_LoadVideoPath", "LoadVideoUpload"}
+
+
+def vision_first_frames(prompt: dict) -> dict:
+    """A picture encoder (CLIPVisionEncode) fed a video's frames encodes only the ones the model sees.
+
+    ComfyUI hands the sampler only the first batch_size encodings (conditioning is trimmed to the
+    batch), so with one video at a time every frame after the first is wasted work, and costly:
+    SigLIP keeps all 27 layers of every frame in float32, about 16 GB for a 4 s clip, which runs a
+    16 GB card out of memory (Capybara video edit encodes every frame of its input video)."""
+    videos = {fid for fid, n in prompt.items() if n.get("class_type") in VIDEO_SOURCES}
+    if not videos:
+        return prompt
+    batch = max([v for n in prompt.values() for k, v in n.get("inputs", {}).items()
+                 if k == "batch_size" and isinstance(v, int) and not isinstance(v, bool)] or [1])
+    for fid, n in list(prompt.items()):
+        img = n.get("inputs", {}).get("image")
+        if n.get("class_type") == "CLIPVisionEncode" and _fed_by(prompt, img, videos):
+            nid = f"{fid}_frames"
+            prompt[nid] = {"class_type": "ImageFromBatch", "inputs": {"image": img, "batch_index": 0, "length": max(1, batch)}}
+            n["inputs"]["image"] = [nid, 0]
+    return prompt
+
+
 def model_requirements(flat: Flat) -> list[dict]:
     """Model files the converted graph loads, from template metadata."""
     seen = {}

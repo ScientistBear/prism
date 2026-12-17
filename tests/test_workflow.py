@@ -176,3 +176,24 @@ def test_plain_lists_are_wrapped_and_example_boxes_dropped():
     W._substitute_frontend_nodes(prompt)
     assert prompt["2"]["inputs"] == {"background": ["1", 0], "editor_state": {"__value__": []}}
     assert prompt["3"]["inputs"]["points"] == {"__value__": [[1, 2], [3, 4]]}
+
+
+def test_vision_encoder_gets_only_the_frames_the_model_uses():
+    from prism.workflow import vision_first_frames
+    prompt = {
+        "127": {"class_type": "LoadVideo", "inputs": {"file": "in.mp4"}},
+        "128": {"class_type": "GetVideoComponents", "inputs": {"video": ["127", 0]}},
+        "129": {"class_type": "ImageFromBatch", "inputs": {"image": ["128", 0], "batch_index": 0, "length": 97}},
+        "131": {"class_type": "ResizeImageMaskNode", "inputs": {"input": ["129", 0]}},
+        "119": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["117", 0], "image": ["131", 0], "crop": "center"}},
+        "115": {"class_type": "HunyuanVideo15ImageToVideo", "inputs": {"start_image": ["131", 0], "clip_vision_output": ["119", 0], "batch_size": 1}},
+    }
+    vision_first_frames(prompt)
+    assert prompt["119"]["inputs"]["image"] == ["119_frames", 0]
+    assert prompt["119_frames"]["inputs"] == {"image": ["131", 0], "batch_index": 0, "length": 1}
+    assert prompt["115"]["inputs"]["start_image"] == ["131", 0]  # the video model still gets every frame
+    # a picture (not a video) is left alone
+    pic = {"1": {"class_type": "LoadImage", "inputs": {"image": "a.png"}},
+           "2": {"class_type": "CLIPVisionEncode", "inputs": {"image": ["1", 0]}}}
+    vision_first_frames(pic)
+    assert pic["2"]["inputs"]["image"] == ["1", 0] and len(pic) == 2

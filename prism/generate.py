@@ -226,6 +226,7 @@ class Generator:
         prompt = W.apply_params(flat.prompt, params, {k: val for k, val in v.items() if not k.startswith("_")})
         for (fid, inp), name in v.get("_images", {}).items():
             prompt[fid]["inputs"][inp] = name
+        W.vision_first_frames(prompt)
         for fid, n in prompt.items():
             if n["class_type"].startswith("Save") and "filename_prefix" in n["inputs"]:
                 n["inputs"]["filename_prefix"] = f"prism/{job.id}"
