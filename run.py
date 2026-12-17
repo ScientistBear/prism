@@ -38,7 +38,7 @@ def main():
     for noisy in ("httpx", "httpcore", "websockets"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
-    print(f"\n  Prism is starting at {url}\n")
+    print(f"\n  Prism is starting at {url}\n", flush=True)
     if args.open:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     # remote.py reads these to know where Tailscale should send phone traffic
@@ -48,10 +48,19 @@ def main():
     from prism.server import app
     # a closed terminal sends SIGHUP: treat it like Ctrl+C so the engines get stopped
     signal.signal(signal.SIGHUP, lambda *_: os.kill(os.getpid(), signal.SIGTERM))
+    from prism import updater
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=2))
+    updater.SERVER = server  # an update stops it with should_exit (a signal would end the process after shutdown)
     try:
-        uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=2)
+        server.run()
+        if not server.started and not updater.RESTART:
+            sys.exit(3)  # couldn't start (the port is taken, say)
     finally:
-        procs.shutdown()  # stop the engines Prism started, even if the server didn't shut down cleanly
+        if not updater.RESTART:
+            procs.shutdown()  # stop the engines Prism started, even if the server didn't shut down cleanly
+    if updater.RESTART:  # updated: start the new version in this same process (the engines keep running)
+        print("\n  Prism updated: restarting\n", flush=True)
+        os.execv(sys.executable, sys.orig_argv)
 
 
 if __name__ == "__main__":

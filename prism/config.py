@@ -71,6 +71,7 @@ DEFAULTS: dict = {
     "download_connections": 8,
     # remote access: the HTTPS port Prism gets on your tailnet (never 443/8443/10000, which Funnel can make public)
     "remote_port": 8420,
+    "auto_update": True,  # update from GitHub by itself, while nothing is running
     "welcomed": False,  # the start-up helper (hardware scan, suggested models, tour) has been seen
     # cloud GPU (RunPod): your own account and key; one pod that runs ComfyUI and Ollama
     "runpod_api_key": "",

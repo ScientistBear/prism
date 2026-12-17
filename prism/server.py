@@ -79,9 +79,12 @@ async def lifespan(app: FastAPI):
     warm = asyncio.create_task(_warm())
     from . import cloud
     cloud.start_watch()  # stops the cloud GPU when it's idle
+    from . import updater
+    updater.start()  # checks GitHub for a new version now and then
     yield
     warm.cancel()
-    procs.shutdown()
+    if not updater.RESTART:  # an update restart leaves Ollama and ComfyUI running for the new version
+        procs.shutdown()
     tts.stop()
     from . import sfx
     sfx.stop()
@@ -185,7 +188,36 @@ async def status():
         "comfy": {"up": c_up, "dir": config.get("comfy_dir"), "error": procs.COMFY.last_error, "ours": procs.COMFY.started_by_us,
                   "starting": bool(procs.COMFY.starting and not procs.COMFY.starting.done())},
         "catalog": len(catalog.entries),
+        "version": _version(),
     }
+
+
+def _version() -> str:
+    from . import updater
+    return updater.VERSION["commit"]
+
+
+# ---------------------------------------------------------------- updates
+
+@app.get("/api/update")
+async def update_info():
+    from . import updater
+    return updater.info()
+
+
+@app.post("/api/update/{action}")
+async def update_action(action: str):
+    from . import updater
+    if action == "check":
+        await updater.check()
+    elif action == "apply":
+        try:
+            await updater.apply()
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+    else:
+        raise HTTPException(404)
+    return updater.info()
 
 
 @app.get("/api/system")

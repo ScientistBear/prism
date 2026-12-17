@@ -254,6 +254,45 @@ function CloudPanel({ s, save }) {
   </${Glass}>`;
 }
 
+// Updates: Prism is a git copy of the GitHub project, and updates itself while nothing is running
+function UpdatePanel({ s, save }) {
+  const [u, setU] = useState(null);
+  const [busy, setBusy] = useState('');
+  const updating = useStore((st) => st.updating);
+  const updated = useStore((st) => st.updated);
+  useEffect(() => {
+    api.get('/api/update', { quiet: true }).then(setU).catch(() => {});
+    if (updated) store.set({ updating: false });
+  }, [updated]);
+  const check = async () => {
+    setBusy('check');
+    try { const r = await api.post('/api/update/check'); setU(r); if (!r.error && !r.behind) toast("You're up to date", 'ok'); } catch { /* toasted */ } finally { setBusy(''); }
+  };
+  const apply = async () => {
+    setBusy('apply');
+    try { setU(await api.post('/api/update/apply')); store.set({ updating: true }); toast('Updating: Prism restarts in a moment', 'info', 8000); } catch { /* toasted */ } finally { setBusy(''); }
+  };
+  const v = u?.version;
+  const when = u?.checked ? new Date(u.checked * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  return html`<${Glass} class="panel" bezel=${20}>
+    <h3>Updates</h3>
+    <p class="desc">${v?.commit ? html`This is the version from <b>${v.date}</b> <small class="muted">(${v.commit})</small>.` : 'Version unknown.'}
+      ${when && html` Checked ${when}.`}</p>
+    ${u?.unavailable ? html`<p class="desc warn-text">${u.unavailable}</p>` : html`
+      ${u?.error && html`<p class="desc warn-text">${u.error}</p>`}
+      ${u?.behind > 0 && html`<div class="update-box">
+        <b>${u.behind} new change${u.behind > 1 ? 's' : ''}</b>
+        <ul>${u.changes.slice(0, 6).map((c) => html`<li>${c}</li>`)}${u.changes.length > 6 ? html`<li class="muted">and ${u.changes.length - 6} more</li>` : ''}</ul>
+        ${u.dirty ? html`<small class="warn-text">This copy has changes of its own, so Prism won't overwrite them.</small>`
+          : html`<${Button} size="sm" variant="primary" icon="download" loading=${busy === 'apply' || updating} disabled=${!!u.busy}
+              onClick=${apply}>${u.busy ? `Waiting for ${u.busy} to finish` : 'Update and restart'}</${Button}>`}
+      </div>`}
+      <${Toggle} label="Update automatically" checked=${s.auto_update} onChange=${(on) => save({ auto_update: on })}
+        hint="Checks a few times a day, and updates while nothing is running. Your chats, pictures and settings are kept." />
+      <${Button} size="sm" variant="ghost" icon="refresh" loading=${busy === 'check'} onClick=${check}>Check now</${Button}>`}
+  </${Glass}>`;
+}
+
 function ClaudePanel() {
   const [info, setInfo] = useState(null);
   useEffect(() => { api.get('/api/mcp', { quiet: true }).then(setInfo).catch(() => {}); }, []);
@@ -395,6 +434,7 @@ export function SettingsView({ active = true }) {
 
       <${RemotePanel} />
       <${CloudPanel} s=${s} save=${save} />
+      <${UpdatePanel} s=${s} save=${save} />
       <${ClaudePanel} />
 
       <${Glass} class="panel" bezel=${20}>

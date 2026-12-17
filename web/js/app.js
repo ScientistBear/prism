@@ -195,7 +195,14 @@ function EngineBanner() {
   const status = useStore((s) => s.status);
   const models = useStore((s) => s.models);
   const err = useStore((s) => s.modelsError);
+  const updated = useStore((s) => s.updated);
   if (!status) return null;
+  if (updated) {  // Prism updated itself: this page is still the old one
+    return html`<${Glass} class="banner" bezel=${14}><${Icon} name="sparkle" size=${16} />
+      <span>Prism has been updated. Reload to use the new version.</span>
+      <button class="link" onClick=${() => location.reload()}>Reload</button>
+    </${Glass}>`;
+  }
   if (!status.ollama.up) {
     return html`<${Glass} class="banner" bezel=${14}><${Icon} name="alert" size=${16} />
       <span>${status.ollama.starting ? 'Starting Ollama…' : `Ollama isn't running${status.ollama.error ? ` — ${status.ollama.error}` : ''}.`}</span>
@@ -250,9 +257,14 @@ function ViewHost({ route }) {
     })}`;
 }
 
+let pageVersion = null;  // the Prism version this page was loaded from
 async function refreshAll() {
   const [st] = await Promise.allSettled([api.get('/api/status', { quiet: true })]);
-  if (st.status === 'fulfilled') store.set({ status: st.value });
+  if (st.status === 'fulfilled') {
+    const v = st.value.version;
+    if (pageVersion === null) pageVersion = v;
+    store.set({ status: st.value, updated: !!(v && pageVersion && v !== pageVersion) });
+  }
   refreshModels();
 }
 
