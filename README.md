@@ -6,23 +6,29 @@ made of liquid glass.
 | Tab | What it does |
 |---|---|
 | **Chat** | Talk to any Ollama model. It can search the web and read pages, run Python (charts show inline), do exact maths, remember facts about you, and drive every installed image, video and speech model. When you ask for a picture or a clip, it writes a detailed prompt and generates it; then it can edit or animate the result. Every reply has **Read aloud**. **Temporary** (on the new-chat screen) starts a chat that isn't listed, uses no memories and is deleted when you leave it. The sidebar's **Chat / Code** switch flips to Code. |
-| **Code** (in Chat) | Point it at a project folder. The agent lists, reads, searches and edits files (showing a diff), runs commands and tests, and looks up docs on the web. A file tree and an editor sit beside the chat and refresh as it works. Shell commands can ask for your approval first. |
-| **Image** | Create, Edit and Enhance (upscale, background removal): model, aspect-ratio presets, steps, guidance, seed, batch, with a live preview that sharpens as the image forms. Edit and Enhance appear once a model for them is installed. |
-| **Video** | Text or image to video: resolution, length (slider to 20 s, type up to 60 s), turbo, steps and a start-frame drop zone. |
-| **3D** | A picture of one object becomes a textured 3D model (TRELLIS.2). |
-| **Speech** | Text to speech with **Breeze TTS 2** (English and Chinese, vocal events like (laugh)) or **Qwen3-TTS** (10 languages, nine built-in voices, about twice real time). Built-in described voices, "Describe a new voice…", a delivery direction, and cloned voices from a 5–20 s clip or any clip in the Gallery ("Use as voice"). |
+| **Code** (in Chat) | Point it at a project folder. The agent lists, reads, searches and edits files (showing a diff), runs commands, runs the project's tests (`run_tests` finds npm, cargo, go, pytest or make), opens pages in a headless browser to check them (`check_page`: errors, console, failed requests, clicks and typing, and a screenshot a vision model can look at), and looks up docs on the web. A file tree and an editor sit beside the chat and refresh as it works. Shell commands can ask for your approval first. **`/goal <what done looks like>`** keeps it working until it can show the goal is met, then it reports what it did and how it checked (`/goal` shows the goal, `/goal clear` drops it). |
+| **Image** | Create, Edit and Enhance (upscale, background removal): model (**MOSS Image** by default), aspect-ratio presets and the main settings, with the rest under **Advanced**, and a live preview that sharpens as the image forms. Models that take several pictures (first and last frame, front and back) get one labelled slot each. |
+| **Video** | **Create** from text or a picture, with sound on models that make it. **Edit** changes a video you give it from a description (it offers to download a video-edit model if none is installed). **Endless** keeps going for as long as you like: each clip starts from the last frame of the one before, your story lines (or the chat model, when they run out) say what happens next, and it all joins into one growing video you can watch while it's made; Stop keeps what's done. **Enhance** upscales. |
+| **3D** | A picture of one object (or several views of it) becomes a textured 3D model (TRELLIS.2, Hi3D 1.0). Refine a model, preview it, and export it as GLB, OBJ, STL or PLY. |
+| **Speech** | Text to speech with **Breeze TTS 2** (English and Chinese, vocal events like (laugh)), **Qwen3-TTS** (10 languages, nine built-in voices, about twice real time) or **ZONOS3-Mini** (43 languages, 30 built-in voices, moods). Built-in described voices, "Describe a new voice…", a delivery direction, and cloned voices from a 5–20 s clip or any clip in the Gallery ("Use as voice"). |
 | **Sound** | Sound effects, one-shots, instrument parts and music from a description with **Stable Audio 3.0 Small SFX** (effects) and **Stable Audio 3.0 Medium** (music), through the same ComfyUI workflow, plus **MOSS-SoundEffect v2** (OpenMOSS, Apache-2.0, 48 kHz, up to 30 s, about 20 s a take) running outside ComfyUI from `../moss-tts`; the tab picks MOSS-SoundEffect for effects and one-shots and Medium for instruments and music, until you choose a model yourself: kind of sound, length up to 300 s, and an optional step where a small Qwen model polishes a short idea into a detailed prompt. Song models (ACE-Step, YuE) appear under Music once installed. Chat can make sounds too (`generate_sound`). |
 | **Gallery** | Everything you've made, searchable by prompt, laid out left to right, newest first. Videos and 3D models stay still until you point at them. Open an item to save it, copy its prompt, animate, edit or remix it, ask the chat about it, or set it as your wallpaper. |
-| **Models** | One-click downloads. **Language**: the Ollama library (pick a size chip), any GGUF on Hugging Face (pick a quantisation, with a hint for whether it fits your GPU and RAM; gated repos show what to do on Hugging Face first, and qualities split into several files are marked, since Ollama can't download those) or pull by name. **Image & Video**: about 200 open models from ComfyUI's official workflows (Qwen-Image, Z-Image, FLUX.2, Krea, Wan 2.2, LTX-2, MiniMax H3, Hunyuan…), each downloaded with the exact files it needs. Also a list of model files on disk and a downloads queue with speed and ETA. |
-| **Settings** | What the computer is doing (GPU and RAM meters, what's running with Stop buttons, what's holding video memory, Free all video memory), engines (start and stop Ollama and ComfyUI), appearance, default models and voice, context window, temperature, thinking, tool approvals, SearXNG, KV-cache precision, remote access and memory. The VRAM ring in the rail opens it. |
+| **Models** | One-click downloads. **Language**: the Ollama library (pick a size chip), any GGUF on Hugging Face (pick a quantisation, with a hint for whether it fits your GPU and RAM; gated repos show what to do on Hugging Face first, and qualities split into several files are marked, since Ollama can't download those) or pull by name. **Image & Video**: about 200 open models from ComfyUI's official workflows (MOSS Image, Qwen-Image, Z-Image, FLUX.2, Krea, LTX-2, MiniMax H3, Hunyuan…), each downloaded with the exact files it needs. Also a list of model files on disk and a downloads queue with speed and ETA. |
+| **Settings** | What the computer is doing (GPU and RAM meters, what's running with Stop buttons, what's holding video memory, Free all video memory), engines (start and stop Ollama and ComfyUI), appearance, default models and voice, context window, temperature, thinking, tool approvals, SearXNG, KV-cache precision, remote access, the cloud GPU, updates, Claude Code and memory. **Scan my computer** suggests models for your hardware (it also runs the first time you open Prism). The VRAM ring in the rail opens it. |
 
-## Run it
+## Install
+
+Prism is made for Linux with an NVIDIA graphics card (it's developed on an RTX 4080 with 16 GB). You
+need `git`, Python 3.11 and [uv](https://docs.astral.sh/uv/), plus the two engines below.
 
 ```bash
+git clone https://github.com/ScientistBear/prism.git Prism
 cd Prism
-uv venv .venv -p 3.11 && uv pip install --python .venv/bin/python -r requirements.txt   # first time only
+uv venv .venv -p 3.11 && uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python run.py --open
 ```
+
+Clone it with git, as above, so it can update itself (see [Updates](#updates)).
 
 Or double-click **Prism** on the desktop. It runs `launch-prism.sh`, which starts Prism in the
 background (inside the `claude-desktop` distrobox when launched from the host, override with
@@ -40,9 +46,52 @@ It needs:
 - **ComfyUI** with its own venv. Prism looks for `../ComfyUI` (next to this folder); otherwise set
   the folder in Settings → Engines or with `PRISM_COMFY_DIR`. If the folder has a `run.sh`, Prism
   starts ComfyUI with it.
+- Optional: Chromium (or Playwright's `chromium-headless-shell`) for the Code agent's `check_page`,
+  and `ffmpeg` for endless video.
 
 Options: `--port` / `PRISM_PORT` (default 8420), `--host` / `PRISM_HOST`, and `PRISM_DATA` for
 where chats, the gallery and settings live (default `./data`).
+
+## Updates
+
+Prism checks GitHub a few times a day and, when there's a new version, updates itself while nothing
+is running: it fast-forwards to the new version, installs new Python packages if
+`requirements.txt` changed (and goes back to the old version if that fails), and restarts in place.
+Ollama and ComfyUI keep running, and an open page offers to reload. **Settings → Updates** shows the
+version and what's new, with **Check now** and **Update and restart**; you can turn automatic
+updates off there. Your chats, gallery and settings live in `data/`, which updates never touch, and
+a copy with changes of its own is never overwritten.
+
+## Use it from Claude Code (MCP)
+
+`mcp/prism_mcp.py` is an MCP server that gives Claude Code Prism's models: make and edit pictures,
+video (with sound), endless video and video edits, 3D models with export, speech and sound, and local
+agents (Prism chats with their own model and workspace, optionally with a `/goal`). Add it with the
+command shown in **Settings → Use Prism from Claude Code**:
+
+```bash
+claude mcp add --scope user prism -- /path/to/Prism/.venv/bin/python /path/to/Prism/mcp/prism_mcp.py
+```
+
+Prism has to be running. Results are saved in the gallery, and `save_to` also copies them into your
+project. Set `PRISM_URL` if Prism isn't at http://127.0.0.1:8420.
+
+## Cloud GPU (RunPod)
+
+When your card isn't enough (a model needs more memory, or you want video faster), Prism can rent
+one on [RunPod](https://www.runpod.io) by the hour, with your own account and credit. In
+**Settings → Cloud GPU**, paste an API key (RunPod → Settings → API Keys), pick a GPU (prices and
+availability are live) and a disk size, and **Rent and start**. Then choose what runs there:
+pictures, video and 3D (every ComfyUI model, its files downloaded to the pod the first time it's
+used), chat models, or both.
+
+- The pod runs ComfyUI and Ollama behind a small gate (`cloud/gate.py`, set up by `cloud/boot.sh`)
+  that only answers requests carrying a long random token, over RunPod's HTTPS proxy.
+- It starts by itself when a job needs it, and stops after a set time with nothing to do (20
+  minutes by default) and at a hard limit (6 hours). Prism never rents a new pod by itself.
+- Its disk is kept while it's stopped, so models don't download again, and RunPod bills that disk
+  while it's stopped. **Delete** removes the pod and its disk.
+- The key is stored in `data/settings.json` on your computer and only sent to RunPod.
 
 ## Use it from your phone (Tailscale)
 
@@ -108,5 +157,6 @@ prism/server.py ── agent.py ── tools/ (web, media, code, misc)
 ```
 
 The suite covers the downloader (multi-connection, single stream, resume) against a local server,
-the template converter over every official template, file-edit tools, path containment and chat
-history reconstruction.
+the template converter over every official template, file-edit tools, path containment, chat
+history reconstruction, the test and browser tools, the RunPod client (against a fake RunPod) and
+self-updating (against a throwaway git remote).
