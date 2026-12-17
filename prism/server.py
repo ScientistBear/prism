@@ -77,6 +77,8 @@ async def lifespan(app: FastAPI):
         except Exception:
             log.exception("catalog build")
     warm = asyncio.create_task(_warm())
+    from . import cloud
+    cloud.start_watch()  # stops the cloud GPU when it's idle
     yield
     warm.cancel()
     procs.shutdown()
@@ -244,11 +246,29 @@ async def free_vram():
     return {"unloaded": names}
 
 
+@app.get("/api/mcp")
+async def mcp_info():
+    """How to add Prism's MCP server to Claude Code, and whether it's added already."""
+    import shlex
+    import sys
+    script = config.ROOT / "mcp" / "prism_mcp.py"
+    cmd = f"claude mcp add --scope user prism -- {shlex.quote(sys.executable)} {shlex.quote(str(script))}"
+    added = False
+    try:
+        added = "prism_mcp.py" in (Path.home() / ".claude.json").read_text(errors="ignore")
+    except OSError:
+        pass
+    return {"command": cmd, "added": added}
+
+
 @app.get("/api/settings")
 async def get_settings():
     s = config.load()
     s["hf_token_set"] = bool(s.get("hf_token"))
     s["hf_token"] = ""
+    s["runpod_key_set"] = bool(s.get("runpod_api_key"))
+    s["runpod_api_key"] = ""
+    s["cloud_token"] = ""
     s["tool_groups"] = TOOL_GROUPS
     return s
 
@@ -258,11 +278,74 @@ async def put_settings(req: Request):
     patch = await req.json()
     patch.pop("tool_groups", None)
     patch.pop("hf_token_set", None)
-    if patch.get("hf_token") == "":
-        patch.pop("hf_token")
+    patch.pop("runpod_key_set", None)
+    patch.pop("cloud_token", None)
+    patch.pop("cloud_pod_id", None)
+    for secret in ("hf_token", "runpod_api_key"):
+        if patch.get(secret) == "":
+            patch.pop(secret)
+    if patch.get("runpod_remove"):  # "Remove key"
+        patch.pop("runpod_remove")
+        patch["runpod_api_key"] = ""
+        patch["cloud_on"] = False
     s = config.save(patch)
+    if "cloud_on" in patch or "cloud_media" in patch or "cloud_chat" in patch:
+        from . import cloud
+        cloud.unroute()  # the next job picks the right place again
     s["hf_token"] = ""
+    s["runpod_key_set"] = bool(s.get("runpod_api_key"))
+    s["runpod_api_key"] = ""
+    s["cloud_token"] = ""
     return s
+
+
+# ---------------------------------------------------------------- cloud GPU (RunPod)
+
+@app.get("/api/cloud")
+async def cloud_status():
+    from . import cloud
+    return await cloud.status()
+
+
+@app.get("/api/cloud/gpus")
+async def cloud_gpus():
+    from . import cloud
+    try:
+        return {"gpus": await cloud.gpus()}
+    except cloud.CloudError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/cloud/{action}")
+async def cloud_action(action: str, req: Request):
+    from . import cloud
+    body = await req.json() if req.headers.get("content-length") not in (None, "0") else {}
+    try:
+        if action == "start":
+            if body.get("gpu"):
+                config.save({k: v for k, v in {"cloud_gpu": body.get("gpu"), "cloud_type": body.get("cloud"),
+                                               "cloud_disk_gb": body.get("disk")}.items() if v})
+            pod = await cloud.find_pod()
+            pod = await (cloud.create() if not pod else cloud.start())
+            config.save({"cloud_on": True})
+            asyncio.ensure_future(cloud.ensure("media" if config.get("cloud_media") else "chat"))  # set up and route in the background
+        elif action == "stop":
+            await cloud.stop()
+        elif action == "delete":
+            await cloud.delete()
+        elif action == "log":
+            import httpx
+            url = cloud.gate_url()
+            if not url:
+                return {"log": ""}
+            async with httpx.AsyncClient(timeout=10) as c:
+                r = await c.get(url + "/prism/log")
+            return {"log": r.text if r.status_code == 200 else ""}
+        else:
+            raise HTTPException(404)
+    except cloud.CloudError as e:
+        raise HTTPException(400, str(e))
+    return await cloud.status()
 
 
 # ---------------------------------------------------------------- language models
@@ -450,6 +533,11 @@ async def media_catalog(refresh: bool = False):
         j = dl.active_for("tpl:" + e["id"])
         e["download"] = j.public() if j else None
         e.pop("problems", None)
+    from . import cloud
+    if cloud.wanted("media"):  # on the cloud GPU every ComfyUI model can run: its files download there when first used
+        for e in items:
+            if not e["ready"] and e.get("supported") and not e.get("engine"):
+                e["ready"], e["cloud"] = True, True
     return {"templates": items, "ready": bool(catalog.entries), "comfy_dir": config.get("comfy_dir")}
 
 

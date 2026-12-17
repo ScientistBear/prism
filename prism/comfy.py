@@ -58,8 +58,8 @@ class Comfy:
             r.raise_for_status()
             self._oi = r.json()
             self._oi_time = time.time()
-            cache = config.CACHE_DIR / "object_info.json"
-            cache.write_text(json.dumps(self._oi))
+            if "comfy_url" not in config.OVERRIDES:  # the cache is this computer's ComfyUI
+                (config.CACHE_DIR / "object_info.json").write_text(json.dumps(self._oi))
         return self._oi
 
     def cached_object_info(self) -> dict | None:
@@ -77,6 +77,14 @@ class Comfy:
 
     def invalidate(self):
         self._oi_time = 0
+
+    def invalidate_connection(self):
+        """ComfyUI moved (to or from the cloud GPU): reconnect, and read its nodes again."""
+        if self.ws_task and not self.ws_task.done():
+            self.ws_task.cancel()
+        self.ws_task = None
+        self.ws_ready.clear()
+        self._oi, self._oi_time = None, 0.0
 
     async def upload_image(self, path: Path) -> str:
         await self.ensure()

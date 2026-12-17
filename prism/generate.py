@@ -163,10 +163,21 @@ class Generator:
         if engine == "hi3d":
             return await self._execute_hi3d(job, values, images, push)
         s = config.load()
-        if s.get("smart_vram"):
+        from . import cloud
+        on_cloud = cloud.wanted("media")
+        if s.get("smart_vram") and not (on_cloud and not cloud.wanted("chat")):
             job.stage = "Freeing VRAM"
             push()
             await ollama.unload_all()
+        if on_cloud:  # the cloud GPU: start it if it's stopped (minutes), and show what it's doing
+            def stage(text):
+                job.stage = text
+                push()
+            stage("Cloud GPU · Connecting")
+            try:
+                await cloud.ensure("media", stage)
+            except cloud.CloudError as e:
+                raise ComfyError(str(e)) from None
         job.stage = "Starting ComfyUI"
         push()
         await comfy.ensure()
@@ -177,6 +188,15 @@ class Generator:
             raise ComfyError(f"'{job.template}' is not an image/video model Prism can run")
         status = catalog.status(entry, file_index())
         missing = [f["name"] for f in status["files"] if not f["present"]]
+        if on_cloud:  # the pod has its own disk: fetch what this model needs onto it
+            def got(frac, text):
+                job.stage, job.progress = text, 0.0
+                push()
+            try:
+                await cloud.ensure_files(status["files"], got)
+            except cloud.CloudError as e:
+                raise ComfyError(str(e)) from None
+            missing = []
         if missing:
             raise ComfyError(f"{entry['title']} is missing model files: {', '.join(missing)}. Download it from the Models page.")
         flat, _params, wf = catalog.flats[job.template]

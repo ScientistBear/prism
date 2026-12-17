@@ -72,6 +72,19 @@ DEFAULTS: dict = {
     # remote access: the HTTPS port Prism gets on your tailnet (never 443/8443/10000, which Funnel can make public)
     "remote_port": 8420,
     "welcomed": False,  # the start-up helper (hardware scan, suggested models, tour) has been seen
+    # cloud GPU (RunPod): your own account and key; one pod that runs ComfyUI and Ollama
+    "runpod_api_key": "",
+    "cloud_on": False,          # use the cloud GPU (it starts when needed and stops when idle)
+    "cloud_media": True,        # pictures, video and 3D (ComfyUI) run there
+    "cloud_chat": False,        # and chat models (Ollama)
+    "cloud_gpu": "",
+    "cloud_type": "SECURE",     # SECURE (data centres) or COMMUNITY (cheaper, less reliable)
+    "cloud_disk_gb": 100,       # its disk for models; kept (and billed) while it's stopped
+    "cloud_idle_minutes": 20,   # stop after this long with nothing to do
+    "cloud_max_hours": 6,       # and at the latest this long after it starts
+    "cloud_image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
+    "cloud_pod_id": "",
+    "cloud_token": "",
     # appearance (the UI reads these)
     "appearance": {
         "theme": "dark",
@@ -122,5 +135,11 @@ def save(patch: dict) -> dict:
     return load()
 
 
+# addresses Prism uses for now without saving them (the cloud GPU's ComfyUI and Ollama while it's in use)
+OVERRIDES: dict = {}
+
+
 def get(key: str, default=None):
+    if key in OVERRIDES:
+        return OVERRIDES[key]
     return load().get(key, default)

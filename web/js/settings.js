@@ -155,6 +155,116 @@ function RemotePanel() {
   </${Glass}>`;
 }
 
+// Cloud GPU (RunPod): rent a bigger card by the hour; your own account and key
+const POD_STATE = { PROVISIONING: 'Renting the GPU', STARTING: 'Starting', RUNNING: 'Running', EXITED: 'Stopped', ERROR: 'Failed to start' };
+function CloudPanel({ s, save }) {
+  const [st, setSt] = useState(null);
+  const [gpus, setGpus] = useState(null);
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState('');
+  const [logText, setLogText] = useState(null);
+  const load = async () => { try { setSt(await api.get('/api/cloud', { quiet: true })); } catch { /* offline */ } };
+  useEffect(() => { load(); }, [s.runpod_key_set]);
+  useEffect(() => {
+    if (!s.runpod_key_set) return;
+    api.get('/api/cloud/gpus', { quiet: true }).then((r) => setGpus(r.gpus)).catch(() => setGpus([]));
+  }, [s.runpod_key_set]);
+  const pod = st?.pod;
+  const settingUp = pod && (['PROVISIONING', 'STARTING'].includes(pod.status) || (pod.status === 'RUNNING' && st?.gate?.state !== 'Ready'));
+  useEffect(() => {  // while it starts, check on it every few seconds
+    if (!settingUp) return;
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [settingUp]);
+  const type = s.cloud_type || 'SECURE';
+  const priceOf = (g) => (type === 'COMMUNITY' ? g?.community ?? g?.secure : g?.secure ?? g?.community);
+  const gpu = (gpus || []).find((g) => g.id === s.cloud_gpu) || (gpus || []).find((g) => g.availability !== 'NONE' && (g.memory || 0) >= 24 && priceOf(g));
+  const act = async (a, body) => {
+    setBusy(a);
+    try { setSt(await api.post(`/api/cloud/${a}`, body || {})); } catch { /* toasted */ } finally { setBusy(''); }
+  };
+  const rent = async () => {
+    if (!gpu) return;
+    const bal = st?.balance?.balanceAmount;
+    if (!(await ask({ title: `Rent a ${gpu.name}?`, icon: 'cpu', ok: 'Rent and start',
+      body: `It costs about $${priceOf(gpu)?.toFixed(2)} an hour while it runs, from your RunPod balance${bal != null ? ` ($${bal.toFixed(2)} left)` : ''}, and its ${s.cloud_disk_gb} GB disk is billed even while it's stopped. The first start takes 10 to 20 minutes while it sets itself up. It stops by itself after ${s.cloud_idle_minutes} minutes with nothing to do.` }))) return;
+    await act('start', { gpu: gpu.id, cloud: type, disk: s.cloud_disk_gb });
+  };
+  const del = async () => {
+    if (!(await ask({ title: 'Delete the cloud GPU?', danger: true, icon: 'trash', ok: 'Delete',
+      body: "Its disk and the models downloaded to it are deleted, and so are all its charges. This can't be undone. You can rent a new one any time." }))) return;
+    await act('delete');
+  };
+  const showLog = async () => { try { setLogText((await api.post('/api/cloud/log')).log || '(nothing yet)'); } catch { /* toasted */ } };
+
+  let body;
+  if (!s.runpod_key_set) {
+    body = html`<p class="desc">You need a RunPod account with some credit, and an API key: on runpod.io open Settings → API Keys, create one, and paste it here. Only Prism uses it, from this computer.</p>
+      <div style="display:flex;gap:6px"><input class="input" type="password" value=${key} placeholder="rpa_…" onInput=${(e) => setKey(e.target.value)} />
+        <${Button} disabled=${!key.trim()} onClick=${async () => { await save({ runpod_api_key: key.trim() }); setKey(''); toast('RunPod key saved', 'ok'); }}>Save</${Button}></div>
+      <a class="link" href="https://www.runpod.io/console/user/settings" target="_blank" rel="noopener">Open RunPod's API keys page</a>`;
+  } else {
+    const bal = st?.balance;
+    body = html`
+      ${st?.error && html`<p class="desc warn-text">${st.error}</p>`}
+      ${bal && html`<p class="desc">Balance: <b>$${bal.balanceAmount.toFixed(2)}</b>${bal.balanceAmount < 2 ? html` · <span class="warn-text">add credit at runpod.io to keep using it</span>` : ''}</p>`}
+      ${pod ? html`<div class="cloud-pod">
+          <div class="cloud-pod-head"><span class=${cls('dot', pod.status === 'RUNNING' && st?.gate?.state === 'Ready' ? 'ok' : settingUp ? 'busy' : 'off')} />
+            <b>${pod.gpu?.id?.replace('NVIDIA ', '').replace('GeForce ', '') || 'Cloud GPU'}</b>
+            <span>${pod.status === 'RUNNING' ? (st?.gate?.state === 'Ready' ? 'Running' : `Setting up: ${st?.gate?.state || 'starting'}`) : POD_STATE[pod.status] || pod.status}</span>
+            ${pod.cost != null && html`<small>$${Number(pod.cost).toFixed(2)}/h while running</small>`}</div>
+          ${st?.gate?.gpu && html`<small class="muted">${(st.gate.gpu.vram_used / 2 ** 30).toFixed(1)} of ${(st.gate.gpu.vram_total / 2 ** 30).toFixed(0)} GB graphics memory in use · ${(st.gate.disk_free / 2 ** 30).toFixed(0)} GB disk free</small>`}
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+            ${['EXITED', 'ERROR'].includes(pod.status) && html`<${Button} size="sm" variant="primary" icon="play" loading=${busy === 'start'} onClick=${() => act('start')}>Start</${Button}>`}
+            ${['RUNNING', 'STARTING', 'PROVISIONING'].includes(pod.status) && html`<${Button} size="sm" icon="stop" loading=${busy === 'stop'} onClick=${() => act('stop')}>Stop</${Button}>`}
+            ${pod.status === 'RUNNING' && html`<${Button} size="sm" variant="ghost" icon="terminal" onClick=${showLog}>Setup log</${Button}>`}
+            <${Button} size="sm" variant="ghost" icon="trash" loading=${busy === 'delete'} onClick=${del}>Delete</${Button}></div>
+          ${logText != null && html`<pre class="cloud-log">${logText}</pre>`}
+        </div>`
+      : html`
+        <${Field} label="GPU" hint=${gpu ? `${gpu.memory} GB graphics memory · about $${priceOf(gpu)?.toFixed(2)} an hour` : gpus ? 'None of these are free right now' : 'Loading prices…'}>
+          <${Select} value=${gpu?.id} width=${320} placeholder="Pick a GPU" onChange=${(v) => save({ cloud_gpu: v })}
+            options=${(gpus || []).filter((g) => priceOf(g)).map((g) => ({ value: g.id, label: `${g.name} · ${g.memory} GB`,
+              hint: g.availability === 'NONE' ? 'none free now' : `$${priceOf(g).toFixed(2)}/h${g.availability === 'LOW' ? ' · few free' : ''}` }))} /></${Field}>
+        <${Field} label="Where" hint=${type === 'SECURE' ? 'RunPod\'s data centres: reliable' : 'Machines people rent out: cheaper, can be less reliable'} row>
+          <${Segmented} size="sm" value=${type} onChange=${(v) => save({ cloud_type: v })} options=${[{ value: 'SECURE', label: 'Secure' }, { value: 'COMMUNITY', label: 'Community' }]} /></${Field}>
+        <${Field} label="Disk for models" hint="Video models are 20 to 45 GB each. It's billed while the GPU is stopped, too." row>
+          <${Segmented} size="sm" value=${s.cloud_disk_gb} onChange=${(v) => save({ cloud_disk_gb: v })} options=${[50, 100, 200].map((n) => ({ value: n, label: `${n} GB` }))} /></${Field}>
+        <${Button} variant="primary" icon="cpu" disabled=${!gpu} loading=${busy === 'start'} onClick=${rent}>Rent and start</${Button}>`}
+      <${Toggle} label="Use the cloud GPU" checked=${s.cloud_on} onChange=${(v) => save({ cloud_on: v })}
+        hint=${s.cloud_on ? 'When something needs it, it starts by itself (a minute or two once it\'s set up)' : 'Off: everything runs on this computer'} />
+      ${s.cloud_on && html`<div class="cloud-uses">
+        <${Toggle} label="Pictures, video and 3D" checked=${s.cloud_media} onChange=${(v) => save({ cloud_media: v })}
+          hint="Every ComfyUI model can run there. Its files download to the cloud GPU the first time." />
+        <${Toggle} label="Chat models" checked=${s.cloud_chat} onChange=${(v) => save({ cloud_chat: v })}
+          hint="Download big chat models on the Models page while it's on. They run there." /></div>`}
+      <${Field} label="Stop it after" hint="With nothing to do for this long" row>
+        <${Segmented} size="sm" value=${s.cloud_idle_minutes} onChange=${(v) => save({ cloud_idle_minutes: v })} options=${[10, 20, 30, 60].map((n) => ({ value: n, label: `${n} min` }))} /></${Field}>
+      <${Field} label="And at the latest" hint="After it starts, whatever it's doing" row>
+        <${Segmented} size="sm" value=${s.cloud_max_hours} onChange=${(v) => save({ cloud_max_hours: v })} options=${[2, 6, 12].map((n) => ({ value: n, label: `${n} h` }))} /></${Field}>
+      <${Button} size="sm" variant="ghost" onClick=${async () => {
+        if (pod && !(await ask({ title: 'Remove the RunPod key?', body: 'Prism stops using the cloud GPU. It stays in your RunPod account (stopped ones still bill for their disk): delete it here first if you want it gone.', ok: 'Remove key' }))) return;
+        await save({ runpod_remove: true }); setSt(null);
+      }}>Remove key</${Button}>`;
+  }
+  return html`<${Glass} class="panel" bezel=${20}>
+    <h3>Cloud GPU <small class="muted">RunPod</small></h3>
+    <p class="desc">Rent a bigger graphics card by the hour when yours isn't enough: models that need more memory than you have, or faster video. Prism sets it up and runs your models there, then stops it when you're done.</p>
+    ${body}
+  </${Glass}>`;
+}
+
+function ClaudePanel() {
+  const [info, setInfo] = useState(null);
+  useEffect(() => { api.get('/api/mcp', { quiet: true }).then(setInfo).catch(() => {}); }, []);
+  return html`<${Glass} class="panel" bezel=${20}>
+    <h3>Use Prism from Claude Code</h3>
+    <p class="desc">Lets Claude Code use your local models: make and edit pictures, video and 3D models (with export), speech, sounds and music,
+      and hand tasks to local agents that run on your graphics card.${info?.added ? html` <b>It's added.</b> New Claude Code sessions have it.` : ' Run this once in a terminal:'}</p>
+    ${info && html`<div class="mcp-cmd"><code>${info.command}</code><${IconButton} icon="copy" title="Copy" onClick=${() => copyText(info.command)} /></div>`}
+  </${Glass}>`;
+}
+
 export function SettingsView({ active = true }) {
   const s = useStore((x) => x.settings);
   const status = useStore((x) => x.status);
@@ -284,6 +394,8 @@ export function SettingsView({ active = true }) {
       </${Glass}>
 
       <${RemotePanel} />
+      <${CloudPanel} s=${s} save=${save} />
+      <${ClaudePanel} />
 
       <${Glass} class="panel" bezel=${20}>
         <h3>Memory</h3><p class="desc">Things Prism remembers about you across conversations. It adds to this when you tell it something worth keeping.</p>

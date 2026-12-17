@@ -106,6 +106,13 @@ def adopt():
 
 
 async def ensure_ollama(wait: float = 30) -> bool:
+    from . import cloud
+    if cloud.wanted("chat"):
+        try:
+            return await cloud.ensure("chat")
+        except cloud.CloudError as e:
+            OLLAMA.last_error = str(e)
+            return False
     if await ollama_up():
         return True
     s = config.load()
@@ -142,6 +149,13 @@ async def ensure_ollama(wait: float = 30) -> bool:
 
 
 async def ensure_comfy(wait: float = 120) -> bool:
+    from . import cloud
+    if cloud.wanted("media"):
+        try:
+            return await cloud.ensure("media")
+        except cloud.CloudError as e:
+            COMFY.last_error = str(e)
+            return False
     if await comfy_up():
         return True
     s = config.load()
