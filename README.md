@@ -62,19 +62,34 @@ version and what's new, with **Check now** and **Update and restart**; you can t
 updates off there. Your chats, gallery and settings live in `data/`, which updates never touch, and
 a copy with changes of its own is never overwritten.
 
-## Use it from Claude Code (MCP)
+## Use it from Claude Code or Codex (MCP)
 
-`mcp/prism_mcp.py` is an MCP server that gives Claude Code Prism's models: make and edit pictures,
-video (with sound), endless video and video edits, 3D models with export, speech and sound, and local
-agents (Prism chats with their own model and workspace, optionally with a `/goal`). Add it with the
-command shown in **Settings → Use Prism from Claude Code**:
-
-```bash
-claude mcp add --scope user prism -- /path/to/Prism/.venv/bin/python /path/to/Prism/mcp/prism_mcp.py
-```
-
+`mcp/prism_mcp.py` is an MCP server that gives coding agents Prism's models: make and edit
+pictures, video (with sound), endless video and video edits, 3D models with export, speech and
+sound, and local agents (Prism chats with their own model and workspace, optionally with a `/goal`).
 Prism has to be running. Results are saved in the gallery, and `save_to` also copies them into your
 project. Set `PRISM_URL` if Prism isn't at http://127.0.0.1:8420.
+
+- **Claude Code:** run the command shown in **Settings → Use Prism from Claude Code and Codex**:
+
+  ```bash
+  claude mcp add --scope user prism -- /path/to/Prism/.venv/bin/python /path/to/Prism/mcp/prism_mcp.py
+  ```
+
+- **Codex** (the CLI or the ChatGPT app): click **Add to Codex** in the same panel. It adds this to
+  `~/.codex/config.toml` (or `$CODEX_HOME`), keeps the rest of the file as it was, and saves a copy
+  of the old file as `config.toml.before-prism`:
+
+  ```toml
+  [mcp_servers.prism]
+  command = "/path/to/Prism/.venv/bin/python"
+  args = ["/path/to/Prism/mcp/prism_mcp.py"]
+  startup_timeout_sec = 30
+  tool_timeout_sec = 3600   # Codex stops waiting after 60 s by default; video and 3D jobs take minutes
+  ```
+
+  Codex runs the read-only tools (status, gallery, voices, checking a job) without asking. It asks
+  before the ones that make things, and you can let it always allow them.
 
 ## Cloud GPU (RunPod)
 

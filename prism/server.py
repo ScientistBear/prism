@@ -280,17 +280,21 @@ async def free_vram():
 
 @app.get("/api/mcp")
 async def mcp_info():
-    """How to add Prism's MCP server to Claude Code, and whether it's added already."""
-    import shlex
-    import sys
-    script = config.ROOT / "mcp" / "prism_mcp.py"
-    cmd = f"claude mcp add --scope user prism -- {shlex.quote(sys.executable)} {shlex.quote(str(script))}"
-    added = False
+    """How to add Prism's MCP server to Claude Code and Codex, and whether it's added already."""
+    from . import mcp_setup
+    return {**mcp_setup.claude(), "codex": mcp_setup.codex()}
+
+
+@app.post("/api/mcp/codex")
+async def mcp_add_codex(request: Request):
+    """Add Prism to Codex's settings. Only from this computer: it changes a file on it."""
+    from . import mcp_setup
+    if remote.is_remote(request.headers) or (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Add Prism to Codex from this computer")
     try:
-        added = "prism_mcp.py" in (Path.home() / ".claude.json").read_text(errors="ignore")
-    except OSError:
-        pass
-    return {"command": cmd, "added": added}
+        return {**mcp_setup.claude(), "codex": mcp_setup.codex_add()}
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
 
 
 @app.get("/api/settings")

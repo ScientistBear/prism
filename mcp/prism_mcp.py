@@ -264,10 +264,15 @@ def t_status(a, progress):
     jobs = {"image": "t2i", "edit image": "edit", "video": ("t2v", "i2v"), "edit video": "vedit", "3D": "i23d", "refine 3D": "refine3d",
             "sound": "sound", "music": "music", "upscale": "upscale", "remove background": "background"}
     lines = [f"Prism at {BASE}: language models {'up' if st['ollama']['up'] else 'down'}, ComfyUI {'up' if st['comfy']['up'] else 'starts when needed'}."]
+    prefs = settings()
+    defaults = {"image": prefs.get("default_image_model"), "video": prefs.get("default_video_model")}
     for job, task in jobs.items():
         tasks = (task,) if isinstance(task, str) else task
-        names = [f"{t['title']} [{t['id']}]" for t in cat if t["task"] in tasks]
-        lines.append(f"- {job}: " + ("; ".join(names[:6]) if names else "nothing installed"))
+        found = [t for t in cat if t["task"] in tasks]
+        found.sort(key=lambda t: t["id"] != defaults.get(job))  # the default first
+        names = [f"{t['title']} [{t['id']}]" + (" (default)" if t["id"] == defaults.get(job) else "") for t in found]
+        more = f" and {len(names) - 8} more" if len(names) > 8 else ""
+        lines.append(f"- {job}: " + ("; ".join(names[:8]) + more if names else "nothing installed"))
     try:
         tts = get("/api/tts")
         lines.append("- speech: " + ", ".join(m.get("model") or m["id"] for m in tts.get("models", []) if m.get("installed")))
@@ -572,6 +577,21 @@ TOOLS = [
 ]
 BY_NAME = {t[0]: t for t in TOOLS}
 
+# MCP tool annotations: agents (Codex, for one) let read-only tools run without asking each time.
+# Nothing here deletes anything, and everything runs on this computer (closed world).
+READ_ONLY = {"prism_status", "list_voices", "check_job", "list_gallery"}
+TITLES = {"prism_status": "Prism status", "check_job": "Check a Prism job", "list_gallery": "Prism gallery", "list_voices": "Prism voices"}
+
+
+def annotations(name: str) -> dict:
+    a = {"readOnlyHint": name in READ_ONLY, "openWorldHint": False}
+    if name not in READ_ONLY:
+        a["destructiveHint"] = False
+        a["idempotentHint"] = False
+    if name in TITLES:
+        a["title"] = TITLES[name]
+    return a
+
 INSTRUCTIONS = ("Prism runs AI models on this computer's GPU: pictures, picture edits, video (with sound), endless video, video edits, 3D models "
                 "with export, speech, sound and music, and local language-model agents. Call prism_status first to see what's installed. "
                 "Results are files in Prism's gallery; pass save_to to also copy them into a project. Long jobs (video, 3D) take minutes: "
@@ -594,7 +614,7 @@ def handle(msg: dict):
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": [{"name": n, "description": d, "inputSchema": s} for n, d, s, _ in TOOLS]}
+        return {"tools": [{"name": n, "description": d, "inputSchema": s, "annotations": annotations(n)} for n, d, s, _ in TOOLS]}
     if method == "tools/call":
         name = params.get("name")
         if name not in BY_NAME:

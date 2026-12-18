@@ -295,12 +295,24 @@ function UpdatePanel({ s, save }) {
 
 function ClaudePanel() {
   const [info, setInfo] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const viaRemote = useStore((x) => x.remote?.via_remote);
   useEffect(() => { api.get('/api/mcp', { quiet: true }).then(setInfo).catch(() => {}); }, []);
+  const cx = info?.codex;
+  const addCodex = async () => {
+    setBusy(true);
+    try { setInfo(await api.post('/api/mcp/codex')); toast('Added to Codex. New Codex chats have it.', 'ok'); } catch { /* toasted */ } finally { setBusy(false); }
+  };
   return html`<${Glass} class="panel" bezel=${20}>
-    <h3>Use Prism from Claude Code</h3>
-    <p class="desc">Lets Claude Code use your local models: make and edit pictures, video and 3D models (with export), speech, sounds and music,
-      and hand tasks to local agents that run on your graphics card.${info?.added ? html` <b>It's added.</b> New Claude Code sessions have it.` : ' Run this once in a terminal:'}</p>
-    ${info && html`<div class="mcp-cmd"><code>${info.command}</code><${IconButton} icon="copy" title="Copy" onClick=${() => copyText(info.command)} /></div>`}
+    <h3>Use Prism from Claude Code and Codex</h3>
+    <p class="desc">Lets your coding agent use your local models: make and edit pictures, video and 3D models (with export), speech, sounds and music,
+      and hand tasks to local agents that run on your graphics card. Prism has to be running.</p>
+    <div class="mcp-row"><b>Claude Code</b>${info?.added ? html`<span class="mcp-ok"><${Icon} name="check" size=${14} /> Added</span>` : html`<small class="muted">Run this once in a terminal:</small>`}</div>
+    ${info && !info.added && html`<div class="mcp-cmd"><code>${info.command}</code><${IconButton} icon="copy" title="Copy" onClick=${() => copyText(info.command)} /></div>`}
+    <div class="mcp-row"><b>Codex</b>${cx?.added ? html`<span class="mcp-ok"><${Icon} name="check" size=${14} /> Added</span>`
+      : cx && !viaRemote && !cx.other && !cx.error ? html`<${Button} size="sm" variant="primary" loading=${busy} onClick=${addCodex}>Add to Codex</${Button}>` : ''}</div>
+    ${cx && !cx.added && html`<small class="muted">${cx.error || cx.other || (cx.found ? `Adds Prism to ${cx.config}, with time for long video jobs. The rest of the file stays as it is.`
+      : "Codex isn't set up on this computer yet. Adding Prism creates its settings file.")}</small>`}
   </${Glass}>`;
 }
 
