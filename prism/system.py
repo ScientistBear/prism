@@ -153,3 +153,55 @@ def restart_self() -> None:
                          creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
         os._exit(0)
     os.execv(sys.executable, sys.orig_argv)
+
+
+# ---------------------------------------------------------------- is anything listening?
+# On Windows a connection to a port nobody listens on isn't refused straight away: the system
+# tries again for about 2 seconds first. Prism checks its engines every few seconds, so every
+# engine that isn't running cost 2 s per check and kept the browser's few connections busy.
+# Windows keeps a table of listening ports: looking there first answers at once.
+_listen_cache: tuple[float, frozenset[int]] = (0.0, frozenset())
+
+
+def _listening_ports() -> frozenset[int]:
+    import ctypes
+    import struct
+    import time
+    global _listen_cache
+    at, ports = _listen_cache
+    if time.monotonic() - at < 0.5:
+        return ports
+    get = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    found: set[int] = set()
+    # (address family, row size, where the local port sits in a row): MIB_TCPROW_OWNER_PID, MIB_TCP6ROW_OWNER_PID
+    for family, row, at_port in ((2, 24, 8), (23, 56, 20)):
+        size = ctypes.c_ulong(0)
+        get(None, ctypes.byref(size), False, family, 3, 0)  # 3 = TCP_TABLE_OWNER_PID_LISTENER
+        for _ in range(3):  # the table can grow between asking its size and reading it
+            buf = ctypes.create_string_buffer(size.value + 2048)
+            size = ctypes.c_ulong(len(buf))
+            if get(buf, ctypes.byref(size), False, family, 3, 0) == 0:
+                (n,) = struct.unpack_from("<I", buf, 0)
+                for i in range(n):
+                    (raw,) = struct.unpack_from("<I", buf, 4 + i * row + at_port)
+                    found.add(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF))  # network byte order
+                break
+    ports = frozenset(found)
+    _listen_cache = (time.monotonic(), ports)
+    return ports
+
+
+def port_closed(url: str) -> bool:
+    """True when the address is on this computer and certainly nothing listens there (Windows only:
+    elsewhere a closed port is refused at once anyway, so this always says False)."""
+    if not WINDOWS:
+        return False
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url)
+        if u.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        port = u.port or (443 if u.scheme == "https" else 80)
+        return port not in _listening_ports()
+    except Exception:  # noqa: BLE001 - never stop a real check from happening
+        return False

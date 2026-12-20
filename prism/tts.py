@@ -39,7 +39,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, procs
+from . import config, procs, system
 
 log = logging.getLogger("prism.tts")
 
@@ -100,6 +100,8 @@ class Backend:
                 "clones_without_words": self.clones_without_words}
 
     async def up(self) -> bool:
+        if system.port_closed(self.base()):
+            return False
         try:
             async with httpx.AsyncClient(timeout=2) as c:
                 return (await c.get(self.base() + "/health")).status_code == 200
@@ -313,6 +315,8 @@ class Zonos(Backend):
         return True
 
     async def up(self):
+        if system.port_closed(self.base()):
+            return False
         try:
             async with httpx.AsyncClient(timeout=2) as c:
                 return (await c.get(self.base() + "/v2/health")).status_code == 200

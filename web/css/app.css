@@ -100,10 +100,14 @@ a:hover { text-decoration: underline; }
 
 /* ============================================================ background */
 .bg { position: fixed; inset: 0; overflow: hidden; z-index: 0; background: radial-gradient(1200px 800px at 70% -10%, var(--bg-2), var(--bg)); }
+/* The blobs are drawn once and kept. A layer of their own (will-change) made the browser blur all
+   five again on every frame of scrolling, which halved the frame rate on a slow computer:
+   only drifting blobs get one. */
 .blob {
   position: absolute; border-radius: 50%; filter: blur(70px); opacity: var(--blob-o);
-  will-change: transform; mix-blend-mode: screen;
+  mix-blend-mode: screen;
 }
+[data-drift="on"]:not([data-busy="on"]):not([data-effects="light"]) .blob { will-change: transform; }
 [data-theme="light"] .blob { mix-blend-mode: multiply; filter: blur(80px); }
 .b1 { width: 52vmax; height: 52vmax; left: -12vmax; top: -18vmax; background: radial-gradient(circle at 30% 30%, var(--accent), transparent 65%); animation: drift1 38s ease-in-out infinite alternate; }
 .b2 { width: 46vmax; height: 46vmax; right: -14vmax; top: -6vmax; background: radial-gradient(circle at 60% 40%, var(--accent-2), transparent 62%); animation: drift2 44s ease-in-out infinite alternate; }
@@ -162,6 +166,14 @@ a:hover { text-decoration: underline; }
   opacity: 0; transition: opacity .35s;
 }
 .glass-light:hover::after { opacity: 1; }
+
+/* lighter effects (Settings → Appearance → Effects, per device): no see-through blur or
+   refraction and a still background. Panels get a nearly solid fill so text stays readable. */
+[data-effects="light"] { --glass-bg: rgba(17, 19, 31, .9); --glass-bg-strong: rgba(15, 17, 28, .95); }
+[data-effects="light"][data-theme="light"] { --glass-bg: rgba(250, 251, 255, .9); --glass-bg-strong: rgba(255, 255, 255, .96); }
+[data-effects="light"] * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+[data-effects="light"] .blob { animation: none !important; }
+[data-effects="light"] .glass-light::after { display: none; }
 
 /* ============================================================ shell */
 #app { position: relative; z-index: 1; height: 100%; }
@@ -1044,6 +1056,11 @@ a.btn { text-decoration: none; color: inherit; display: inline-flex; align-items
 /* 3D models (model-viewer) */
 model-viewer.model3d { display: block; width: 100%; height: 100%; min-height: 160px; background: radial-gradient(circle at 50% 40%, rgba(255,255,255,.08), transparent 70%); --poster-color: transparent; }
 .media-item.is-3d, .gallery-grid .media-item:has(> model-viewer) { aspect-ratio: 1; }
+.model3d-tile { position: relative; width: 100%; height: 100%; min-height: 160px; background: radial-gradient(circle at 50% 40%, rgba(255,255,255,.08), transparent 70%); }
+.model3d-tile > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.model3d-tile > model-viewer.model3d { background: none; min-height: 0; }
+.model3d-still { object-fit: contain; opacity: 0; transition: opacity .3s; }
+.model3d-still.loaded { opacity: 1; }
 .lb-3d { width: min(100%, 900px); height: min(80dvh, 900px); border-radius: 18px; }
 
 /* speech clips */

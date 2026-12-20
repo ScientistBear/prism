@@ -903,6 +903,9 @@ async def gallery(kind: str = "", q: str = ""):
     if q:
         ql = q.lower()
         items = [i for i in items if ql in (i.get("prompt") or "").lower() or ql in (i.get("model") or "").lower()]
+    for i in items:
+        if i.get("kind") == "3d" and (p := _poster(i.get("id", ""))) and p.exists():
+            i["poster"] = f"/media/poster/{i['id']}.webp?v={int(p.stat().st_mtime)}"
     return {"items": items}
 
 
@@ -983,6 +986,48 @@ async def gallery_thumb(name: str, w: int = 640):
                 im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").save(t, "WEBP", quality=86, method=4)
         await asyncio.to_thread(make)
     return FileResponse(t, media_type="image/webp", headers={"Cache-Control": "max-age=31536000, immutable"})
+
+
+POSTERS = config.CACHE_DIR / "posters"
+
+
+def _poster(gid: str) -> Path | None:
+    return POSTERS / f"{gid}.webp" if re.fullmatch(r"g_[0-9a-f]{6,32}", gid or "") else None
+
+
+@app.put("/api/gallery/{gid}/poster")
+async def gallery_poster_save(gid: str, request: Request):
+    """A still of a 3D model, taken by the page the first time it shows the model. Grids show the
+    still and run the live 3D view only while it's pointed at: a live view per tile made them crawl."""
+    p = _poster(gid)
+    meta = gallery_get(gid) if p else None
+    if not meta or meta.get("kind") != "3d":
+        raise HTTPException(404)
+    data = await request.body()
+    if not data or len(data) > 6_000_000:
+        raise HTTPException(400, "That isn't a picture")
+
+    def save():
+        from PIL import Image
+        POSTERS.mkdir(parents=True, exist_ok=True)
+        with Image.open(io.BytesIO(data)) as im:
+            im.thumbnail((640, 640), Image.LANCZOS)
+            tmp = p.with_suffix(".part")
+            im.convert("RGBA").save(tmp, "WEBP", quality=86, method=4)
+            os.replace(tmp, p)
+    try:
+        await asyncio.to_thread(save)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "That isn't a picture") from None
+    return {"ok": True, "poster": f"/media/poster/{gid}.webp?v={int(p.stat().st_mtime)}"}
+
+
+@app.get("/media/poster/{name}")
+async def gallery_poster(name: str):
+    p = _poster(name.removesuffix(".webp"))
+    if not p or not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "max-age=31536000, immutable"})
 
 
 @app.get("/media/uploads/{name}")

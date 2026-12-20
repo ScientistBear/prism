@@ -107,8 +107,53 @@ export function AudioCard({ m, onOpen }) {
 }
 
 // ------------------------------------------------------------------ 3D
-export function Model3D({ url, interactive, spin, class: c }) {
+// A tile shows a still of its model and runs the live 3D view only while it's pointed at: a live
+// view per tile made a gallery of models crawl on slower computers. The first time a model is
+// shown, the live view takes the still and Prism keeps it.
+const GID = /^g_[0-9a-f]{6,32}$/;
+function Model3DTile({ m, url, spin }) {
+  const id = GID.test(m?.id || '') ? m.id : null;
+  const [still, setStill] = useState(() => m?.poster || (id ? `/media/poster/${id}.webp` : null));
+  const [ok, setOk] = useState(false);       // the still has loaded
+  const [missing, setMissing] = useState(!still);
   const ref = useRef();
+  const live = spin || missing;
+  useEffect(() => {
+    if (!missing || !id) return;
+    const el = ref.current;
+    if (!el) return;
+    let gone = false;
+    const take = async () => {
+      // the next frames have the model drawn
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      if (gone || !el.toBlob) return;
+      try {
+        const blob = await el.toBlob({ mimeType: 'image/webp', qualityArgument: 0.9, idealAspect: false });
+        if (gone || !blob?.size) return;
+        const r = await fetch(`/api/gallery/${id}/poster`, { method: 'PUT', body: blob, headers: { 'content-type': blob.type } });
+        if (!r.ok || gone) return;
+        const j = await r.json();
+        setStill(j.poster); setOk(false); setMissing(false);
+      } catch { /* the live view stays */ }
+    };
+    el.addEventListener('load', take, { once: true });
+    return () => { gone = true; el.removeEventListener('load', take); };
+  }, [missing, id]);
+  return html`<div class="model3d-tile">
+    ${still && !missing && html`<img class=${cls('model3d-still', ok && 'loaded')} src=${still} alt="3D model" loading="lazy" decoding="async"
+      onLoad=${() => setOk(true)} onError=${() => setMissing(true)} />`}
+    ${live && html`<${Model3D} url=${url} spin=${spin} ref_=${ref} />`}
+  </div>`;
+}
+
+export function Model3D({ url, interactive, spin, class: c, m, ref_ }) {
+  if (m) return html`<${Model3DTile} m=${m} url=${url} spin=${spin} />`;
+  return html`<${Model3DView} url=${url} interactive=${interactive} spin=${spin} class=${c} ref_=${ref_} />`;
+}
+
+function Model3DView({ url, interactive, spin, class: c, ref_ }) {
+  const own = useRef();
+  const ref = ref_ || own;
   useEffect(() => { loadModelViewer(); }, []);
   // a tile stands still until you point at it, then turns; it settles back to the front afterwards
   useEffect(() => {
@@ -142,7 +187,7 @@ export function MediaItem({ m, onOpen, compact, caption }) {
   if (m.kind === '3d') {
     return html`<div class=${cls('media-item is-3d', compact && 'compact')} onClick=${open}
       onMouseEnter=${() => setHover(true)} onMouseLeave=${() => setHover(false)}>
-      <${Model3D} url=${url} spin=${hover} />
+      <${Model3D} url=${url} m=${m} spin=${hover} />
       <span class="media-badge"><${Icon} name="box" size=${11} /> 3D</span>${cap}
     </div>`;
   }

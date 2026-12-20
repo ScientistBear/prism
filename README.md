@@ -220,6 +220,13 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
   map. An SVG filter applies that map to whatever is behind the panel through `backdrop-filter`.
   Chromium-based browsers get real refraction; others get frosted blur. The rim light, pointer
   sheen, liquid segmented controls and spring animations are plain CSS.
+- **Slower computers.** Settings → Appearance → Effects is kept per device (`web/js/effects.js`).
+  Light drops the see-through blur and refraction. Auto, the default, starts light on a device
+  with no graphics acceleration or very few cores, and otherwise goes light by itself if scrolling
+  runs under about 25 frames a second. Gallery tiles show a still of each 3D model (taken by the
+  browser the first time, kept in `data/cache/posters`) and run the live 3D view only while
+  pointed at. On Windows, engine checks look in the system's table of listening ports first,
+  because a connection to a closed port there is retried for about 2 seconds.
 
 ## Tests
 

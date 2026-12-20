@@ -4,6 +4,7 @@ import {
 } from './lib.js';
 import { Glass, IconButton, Toasts, Ring, ConfirmHost, Segmented, ask } from './components.js';
 import { setGlassLevel } from './glass.js';
+import { applyEffects } from './effects.js';
 import { Lightbox } from './media.js';
 import { Welcome } from './welcome.js';
 
@@ -312,15 +313,18 @@ function App() {
     api.get('/api/remote', { quiet: true }).then((r) => store.set({ remote: r })).catch(() => {});
     refreshAll();
     let t1;
+    // nothing to show while the window is hidden or minimised: don't keep the server busy
     const tick = async () => {
-      await refreshAll();
+      if (!document.hidden) await refreshAll();
       const st = store.get().status;
       t1 = setTimeout(tick, st && st.ollama.up ? 15000 : 3000);
     };
     t1 = setTimeout(tick, 3000);
-    const pollSys = async () => { try { store.set({ system: await api.get('/api/system', { quiet: true }) }); } catch { /* */ } };
+    const pollSys = async () => { if (document.hidden) return; try { store.set({ system: await api.get('/api/system', { quiet: true }) }); } catch { /* */ } };
     pollSys();
     const t2 = setInterval(pollSys, 4000);
+    const onShow = () => { if (!document.hidden) { refreshAll(); pollSys(); } };
+    document.addEventListener('visibilitychange', onShow);
     const off1 = listen('/api/downloads/events', (j) => {
       if (j.type === 'ping') return;
       const list = store.get().downloads.filter((d) => d.id !== j.id);
@@ -346,7 +350,7 @@ function App() {
       if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); store.set({ sidebar: !store.get().sidebar }); }
     };
     document.addEventListener('keydown', onKey);
-    return () => { clearTimeout(t1); clearInterval(t2); off1(); off2(); offBusy(); document.removeEventListener('keydown', onKey); };
+    return () => { clearTimeout(t1); clearInterval(t2); off1(); off2(); offBusy(); document.removeEventListener('keydown', onKey); document.removeEventListener('visibilitychange', onShow); };
   }, []);
   const stopped = useStore((s) => s.stopped);
   if (stopped) {
@@ -376,4 +380,5 @@ function App() {
     <${ConfirmHost} />`;
 }
 
+applyEffects();
 render(html`<${App} />`, document.getElementById('app'));

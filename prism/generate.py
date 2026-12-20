@@ -709,6 +709,7 @@ def gallery_delete(gid: str) -> bool:
         return False
     (config.GALLERY_DIR / meta["file"]).unlink(missing_ok=True)
     (config.GALLERY_DIR / f"{gid}.json").unlink(missing_ok=True)
+    (config.CACHE_DIR / "posters" / f"{gid}.webp").unlink(missing_ok=True)  # a 3D model's still
     return True
 
 

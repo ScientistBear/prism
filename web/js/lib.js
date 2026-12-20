@@ -148,7 +148,7 @@ export const copyText = async (t) => { try { await navigator.clipboard.writeText
 // ------------------------------------------------------------------ glass hook
 export function useGlass(opts = {}, deps = []) {
   const ref = useRef();
-  const glassOn = useStore((s) => (s.settings?.appearance?.glass ?? 1) > 0);
+  const glassOn = useStore((s) => s.effects !== 'light' && (s.settings?.appearance?.glass ?? 1) > 0);
   useLayoutEffect(() => (glassOn ? attachGlass(ref.current, opts) : undefined), [glassOn, ...deps]);
   return ref;
 }

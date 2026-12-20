@@ -86,6 +86,8 @@ def catalog_entry() -> dict:
 
 
 async def health() -> dict | None:
+    if system.port_closed(base()):
+        return None
     try:
         async with httpx.AsyncClient(timeout=2) as c:
             r = await c.get(base() + "/health")

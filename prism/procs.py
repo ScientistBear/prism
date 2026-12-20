@@ -59,6 +59,8 @@ COMFY = Engine("comfyui")
 
 
 async def _up(url: str) -> bool:
+    if system.port_closed(url):
+        return False
     try:
         async with httpx.AsyncClient(timeout=2 if "/api/share/" not in url else 6) as c:
             r = await c.get(url)

@@ -1,6 +1,7 @@
 import { html, useState, useEffect, useRef, useStore, store, api, cls, Icon, toast, copyText, fmtTokens, fmtBytes } from './lib.js';
 import { Glass, Button, IconButton, Toggle, Slider, Select, Segmented, Field, Progress, Spinner, EFFORTS, ask, Masonry, Info } from './components.js';
 import { applyAppearance, refreshModels, refreshChats } from './app.js';
+import { effectsChoice, setEffects } from './effects.js';
 import { DlStatus } from './models.js';
 
 const GB = 1073741824;
@@ -422,6 +423,18 @@ function ClaudePanel() {
   </${Glass}>`;
 }
 
+// per device: a slow laptop can go light without changing how the big PC looks
+function EffectsField() {
+  const mode = useStore((s) => s.effects);
+  const [choice, setChoice] = useState(effectsChoice);
+  const pick = (v) => { setChoice(v); setEffects(v); };
+  return html`<${Field} label="Effects" row hint=${html`Light turns off the see-through blur and the refraction behind panels, which take a lot of drawing: smoother on slower computers.
+      Auto starts full and goes light by itself if scrolling is slow. Saved for this device only.${choice === 'auto' ? html`<br /><br />Auto is using ${mode === 'light' ? 'light' : 'full'} effects here.` : ''}`}>
+    <${Segmented} size="sm" value=${choice} onChange=${pick}
+      options=${[{ value: 'auto', label: choice === 'auto' ? `Auto · ${mode === 'light' ? 'light' : 'full'}` : 'Auto' }, { value: 'full', label: 'Full' }, { value: 'light', label: 'Light' }]} />
+  </${Field}>`;
+}
+
 export function SettingsView({ active = true }) {
   const s = useStore((x) => x.settings);
   const status = useStore((x) => x.status);
@@ -484,6 +497,7 @@ export function SettingsView({ active = true }) {
           ${WALLS.map((w) => html`<button class=${cls('wp', ap.wallpaper === w.id && 'on')} style=${`background:${w.css}`} title=${w.label} onClick=${() => setAp({ wallpaper: w.id })} />`)}
           ${gallery.slice(0, 5).map((g) => { const u = `/media/gallery/${g.file}`; return html`<button class=${cls('wp', ap.wallpaper === u && 'on')} style=${`background-image:url('${u}')`} onClick=${() => setAp({ wallpaper: u })} />`; })}
         </div></div>
+        <${EffectsField} />
         <${Slider} label="Liquid glass" min=${0} max=${1.5} step=${0.05} value=${ap.glass ?? 1} format=${(v) => (v === 0 ? 'Off (frosted)' : `${Math.round(v * 100)}%`)}
           onInput=${(v) => applyAppearance({ ...ap, glass: v })} onChange=${(v) => setAp({ glass: v })} />
         <${Toggle} label="Animations" hint="Springy motion when things open, move and appear" checked=${ap.motion !== false} onChange=${(v) => setAp({ motion: v })} />
