@@ -12,14 +12,14 @@ OI_CACHE = Path(__file__).resolve().parent.parent / "data" / "cache" / "object_i
 def _oi():
     if not OI_CACHE.exists():
         pytest.skip("needs data/cache/object_info.json (start Prism once with ComfyUI)")
-    return json.loads(OI_CACHE.read_text())
+    return json.loads(OI_CACHE.read_text(encoding="utf-8"))
 
 
 def _templates():
     td = catalog.templates_dir()
     if not td:
         pytest.skip("ComfyUI workflow templates not installed")
-    index = json.loads((td / "index.json").read_text())
+    index = json.loads((td / "index.json").read_text(encoding="utf-8"))
     for cat in index:
         if cat.get("title") in ("Image", "Video", "Image Tools", "Video Tools"):
             for t in cat["templates"]:
@@ -31,7 +31,7 @@ def test_most_templates_convert_and_validate():
     oi = _oi()
     ok, bad = 0, []
     for td, name in _templates():
-        wf = json.loads((td / f"{name}.json").read_text())
+        wf = json.loads((td / f"{name}.json").read_text(encoding="utf-8"))
         try:
             flat = W.convert(wf, oi)
         except W.ConvertError:
@@ -49,7 +49,7 @@ def test_known_template_params():
     td = catalog.templates_dir()
     if not td or not (td / "video_wan2_2_5B_ti2v.json").exists():
         pytest.skip("template missing")
-    wf = json.loads((td / "video_wan2_2_5B_ti2v.json").read_text())
+    wf = json.loads((td / "video_wan2_2_5B_ti2v.json").read_text(encoding="utf-8"))
     flat = W.convert(wf, oi)
     p = W.find_params(flat, oi)
     for k in ("prompt", "negative_prompt", "width", "height", "length", "fps", "seed", "steps"):
@@ -109,7 +109,7 @@ def test_ltx_template_maps_to_a_valid_prompt():
     p = td / "video_ltx2_5_t2v.json" if td else None
     if not p or not p.exists():
         pytest.skip("LTX-2.5 template not installed")
-    flat = W.convert(json.loads(p.read_text()), oi)
+    flat = W.convert(json.loads(p.read_text(encoding="utf-8")), oi)
     audio = [n for n in flat.prompt.values() if n["class_type"] == "LTXVEmptyLatentAudio"]
     assert audio and all(n["inputs"].get("batch_size") == 1 for n in audio)
     params = W.find_params(flat, oi)
@@ -128,7 +128,7 @@ def test_subgraph_label_beats_its_generic_name():
     p = td / "image_flux3_klein_t2i.json" if td else None
     if not p or not p.exists():
         pytest.skip("FLUX 3 template not installed")
-    flat = W.convert(json.loads(p.read_text()), oi)
+    flat = W.convert(json.loads(p.read_text(encoding="utf-8")), oi)
     params = W.find_params(flat, oi)
     neg = {f for f, _ in params.get("negative_prompt", W.ParamInfo(targets=[])).targets}
     assert not ({f for f, _ in params["prompt"].targets} & neg)
@@ -152,10 +152,10 @@ def test_fibo_edit_runs_on_the_older_text_node_and_keeps_its_enhancer():
     cache = config.ROOT / "data" / "cache" / "object_info.json"
     if not cache.exists():
         pytest.skip("needs ComfyUI's node list")
-    oi = {k: v for k, v in _json.loads(cache.read_text()).items() if k != "TextGenerateV2"}
+    oi = {k: v for k, v in _json.loads(cache.read_text(encoding="utf-8")).items() if k != "TextGenerateV2"}
     if "TextEncodeFibo2" not in oi:
         pytest.skip("this ComfyUI has no Fibo 2.0")
-    wf = _json.loads((config.ROOT / "workflows" / "image_fibo2_edit_dev_pe.json").read_text())
+    wf = _json.loads((config.ROOT / "workflows" / "image_fibo2_edit_dev_pe.json").read_text(encoding="utf-8"))
     flat = W.convert(wf, oi)
     assert W.validate(flat.prompt, oi) == []
     gen = next(n for n in flat.prompt.values() if n["class_type"] == "TextGenerate")

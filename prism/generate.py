@@ -552,7 +552,7 @@ class Generator:
                 "story": story, "clips": len(clips), "duration": await vt.duration(dest), "endless": True,
                 "params": job.params, "created": (meta or {}).get("created") or time.time(), "source": job.source, "job": job.id,
                 **({"width": w, "height": h} if w else {}), **({"inputs": job.inputs} if job.inputs else {})}
-        (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta))
+        (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta), encoding="utf-8")
         job.results = [meta]
         return meta
 
@@ -566,7 +566,7 @@ class Generator:
                 "params": job.params, "created": time.time(), "source": job.source, "job": job.id, **extra}
         if job.inputs:
             meta["inputs"] = job.inputs
-        (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta))
+        (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta), encoding="utf-8")
         return meta
 
     async def _collect(self, job: GenJob, h: dict) -> list[dict]:
@@ -607,7 +607,7 @@ class Generator:
                         secs = _audio_seconds(dest)
                         if secs:
                             meta["duration"] = secs  # the player shows the length before loading the file
-                    (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta))
+                    (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta), encoding="utf-8")
                     out.append(meta)
         return out
 
@@ -686,7 +686,7 @@ def gallery_list(limit: int = 500) -> list[dict]:
     items = []
     for p in config.GALLERY_DIR.glob("g_*.json"):
         try:
-            items.append(json.loads(p.read_text()))
+            items.append(json.loads(p.read_text(encoding="utf-8")))
         except Exception:
             pass
     items.sort(key=lambda x: -x.get("created", 0))
@@ -698,7 +698,7 @@ def gallery_get(gid: str) -> dict | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
 

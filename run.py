@@ -35,6 +35,8 @@ def main():
     ap.add_argument("--open", action="store_true", help="open the UI in a browser")
     ap.add_argument("--log", help="write output to this file (the Windows launcher runs Prism without a console)")
     args = ap.parse_args()
+    if os.name == "nt":  # engines and tools Prism starts read and write UTF-8, whatever language Windows uses
+        os.environ.setdefault("PYTHONUTF8", "1")
     if args.log or sys.stdout is None:  # pythonw.exe has no stdout at all
         log_path = Path(args.log) if args.log else ROOT / "data" / "logs" / "prism.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)

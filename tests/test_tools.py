@@ -21,7 +21,15 @@ def test_edit_file_accepts_pasted_line_numbers(tmp_path):
     (tmp_path / "m.py").write_text("def add(a, b):\n    return a - b\n")
     r = run(code.edit_file({"path": "m.py", "old_string": "    2      return a - b", "new_string": "    2      return a + b"}, ctx(tmp_path)))
     assert not r.error, r.text
-    assert (tmp_path / "m.py").read_text() == "def add(a, b):\n    return a + b\n"
+    assert (tmp_path / "m.py").read_text(encoding="utf-8") == "def add(a, b):\n    return a + b\n"
+
+
+def test_files_are_utf8_whatever_windows_uses(tmp_path):
+    text = "Grüße, ノード 🎉 — “quotes”\n"
+    assert not run(code.write_file({"path": "a.txt", "content": text}, ctx(tmp_path))).error
+    assert (tmp_path / "a.txt").read_bytes() == text.encode("utf-8")
+    assert not run(code.edit_file({"path": "a.txt", "old_string": "ノード", "new_string": "ノード2"}, ctx(tmp_path))).error
+    assert "ノード2 🎉" in run(code.read_file({"path": "a.txt"}, ctx(tmp_path))).text
 
 
 def test_edit_file_rejects_ambiguous(tmp_path):

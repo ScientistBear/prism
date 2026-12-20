@@ -69,6 +69,21 @@ def test_borrowers_are_named_by_their_tailscale_device():
     assert b["name"] == "laptop" and b["jobs"] == 1 and b["chats"] == 1
 
 
+def test_a_computer_name_in_any_language(monkeypatch):
+    # Windows lets a computer be called anything; HTTP headers only carry ASCII
+    monkeypatch.setattr(borrow.socket, "gethostname", lambda: "ノード")
+    monkeypatch.setattr(borrow, "base", lambda: f"https://{TS}:8420/api/share/{KEY}")
+    monkeypatch.setattr(config, "get", lambda k, d=None, _get=config.get: "" if k == "borrow_name" else _get(k, d))
+
+    async def ask():
+        async with borrow.client() as c:
+            return c.build_request("GET", "/api/share/hello").headers["x-prism-borrower"]
+    sent = asyncio.run(ask())
+    assert sent.isascii() and borrow.me() == "ノード"
+    rest, _, who = admit("POST", f"/api/share/{KEY}/api/generate", x_forwarded_for="100.64.0.30", x_prism_borrower=sent)
+    assert rest == "/api/generate" and who == "ノード"
+
+
 def test_through_the_server():
     from prism.server import app
     c = TestClient(app, base_url="http://127.0.0.1:8420")

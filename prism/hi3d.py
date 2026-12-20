@@ -107,7 +107,7 @@ async def refine(image: Path, mesh: Path, out: Path, resolution: int = 1024, ste
     info: dict = {}
     tail: list[str] = []
     try:
-        with open(log_path, "w") as lf:
+        with open(log_path, "w", encoding="utf-8") as lf:
             async for raw in proc.stdout:
                 line = raw.decode(errors="replace").rstrip()
                 lf.write(line + "\n")

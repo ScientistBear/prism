@@ -59,7 +59,7 @@ class Comfy:
             self._oi = r.json()
             self._oi_time = time.time()
             if "comfy_url" not in config.OVERRIDES:  # the cache is this computer's ComfyUI
-                (config.CACHE_DIR / "object_info.json").write_text(json.dumps(self._oi))
+                (config.CACHE_DIR / "object_info.json").write_text(json.dumps(self._oi), encoding="utf-8")
         return self._oi
 
     def cached_object_info(self) -> dict | None:
@@ -68,7 +68,7 @@ class Comfy:
         cache = config.CACHE_DIR / "object_info.json"
         if cache.exists():
             try:
-                self._oi = json.loads(cache.read_text())
+                self._oi = json.loads(cache.read_text(encoding="utf-8"))
                 self._oi_time = 0
                 return self._oi
             except Exception:

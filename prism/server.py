@@ -139,7 +139,7 @@ def _asset_version() -> str:
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
-    page = (config.WEB / "index.html").read_text().replace("/static/", f"/static/v{_asset_version()}/")
+    page = (config.WEB / "index.html").read_text(encoding="utf-8").replace("/static/", f"/static/v{_asset_version()}/")
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
@@ -498,7 +498,7 @@ async def llm_ollama_key():
     for home in (Path.home(), Path("/usr/share/ollama")):
         p = home / ".ollama" / "id_ed25519.pub"
         if p.is_file():
-            return {"key": p.read_text().strip()}
+            return {"key": p.read_text(encoding="utf-8").strip()}
     raise HTTPException(404, "Ollama hasn't created its key yet. Start Ollama once, then try again.")
 
 
@@ -1025,7 +1025,7 @@ async def uploads(files: list[UploadFile] = File(...)):
             item["kind"] = "image"
         elif ext in TEXT_EXT or mime.startswith("text/"):
             item["kind"] = "text"
-            item["text"] = dest.read_text(errors="replace")[:200_000]
+            item["text"] = dest.read_text(encoding="utf-8", errors="replace")[:200_000]
         elif ext == ".pdf":
             item["kind"] = "file"
             item["text"] = _pdf_text(dest)
@@ -1339,7 +1339,7 @@ async def fs_save(req: Request):
     body = await req.json()
     base, p = _ws_path(body.get("root", ""), body["path"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body.get("content", ""))
+    p.write_text(body.get("content", ""), encoding="utf-8")
     return {"ok": True}
 
 

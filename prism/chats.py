@@ -43,7 +43,7 @@ def save(chat: dict):
     with _lock:
         p = _path(chat["id"])
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(chat))
+        tmp.write_text(json.dumps(chat), encoding="utf-8")
         tmp.replace(p)
 
 
@@ -52,7 +52,7 @@ def get(cid: str) -> dict | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
 
@@ -71,7 +71,7 @@ def purge_temporary(older_than: float = 0) -> int:
     n = 0
     for p in config.CHATS_DIR.glob("*.json"):
         try:
-            c = json.loads(p.read_text())
+            c = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
         if c.get("temporary") and time.time() - c.get("updated", 0) >= older_than:
@@ -84,7 +84,7 @@ def list_all() -> list[dict]:
     out = []
     for p in config.CHATS_DIR.glob("*.json"):
         try:
-            c = json.loads(p.read_text())
+            c = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
         if c.get("temporary"):

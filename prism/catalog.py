@@ -194,13 +194,13 @@ class Catalog:
         index = []
         if td:
             try:
-                index = json.loads((td / "index.json").read_text())
+                index = json.loads((td / "index.json").read_text(encoding="utf-8"))
             except Exception:
                 index = []
             # official workflows newer than the installed template package (workflows/), until it has them itself
             have = {t.get("name") for cat in index for t in cat.get("templates", [])}
             try:
-                for cat in json.loads((WORKFLOWS / "index.json").read_text()):
+                for cat in json.loads((WORKFLOWS / "index.json").read_text(encoding="utf-8")):
                     index.append({**cat, "dir": WORKFLOWS, "templates": [t for t in cat["templates"] if t["name"] not in have]})
             except Exception:
                 log.warning("workflows/index.json could not be read")
@@ -212,7 +212,7 @@ class Catalog:
                     if t.get("openSource") is False:
                         continue
                     try:
-                        wf = json.loads(((cat.get("dir") or td) / f"{t['name']}.json").read_text())
+                        wf = json.loads(((cat.get("dir") or td) / f"{t['name']}.json").read_text(encoding="utf-8"))
                     except Exception:
                         continue
                     for v in VARIANTS.get(t["name"], [None]):
@@ -231,7 +231,7 @@ class Catalog:
         if uw.exists():
             for p in sorted(uw.glob("*.json")):
                 try:
-                    wf = json.loads(p.read_text())
+                    wf = json.loads(p.read_text(encoding="utf-8"))
                 except Exception:
                     continue
                 if "nodes" not in wf:

@@ -129,7 +129,7 @@ def _merge(base: dict, over: dict) -> dict:
 def load() -> dict:
     with _lock:
         try:
-            saved = json.loads(_path.read_text())
+            saved = json.loads(_path.read_text(encoding="utf-8"))
         except Exception:
             saved = {}
         s = _merge(DEFAULTS, saved)
@@ -141,12 +141,12 @@ def load() -> dict:
 def save(patch: dict) -> dict:
     with _lock:
         try:
-            saved = json.loads(_path.read_text())
+            saved = json.loads(_path.read_text(encoding="utf-8"))
         except Exception:
             saved = {}
         saved = _merge(saved, patch)
         tmp = _path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(saved, indent=2))
+        tmp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
         tmp.replace(_path)
     return load()
 

@@ -21,7 +21,7 @@ import socket
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -88,7 +88,8 @@ def host_name() -> str:
 
 
 def client(timeout: float | None = 60) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=base(), headers={"X-Prism-Borrower": me()},
+    # Header values must be plain ASCII, and a computer's name may not be (Windows allows any letters)
+    return httpx.AsyncClient(base_url=base(), headers={"X-Prism-Borrower": quote(me(), safe=" -_.")},
                              timeout=httpx.Timeout(timeout, connect=10))
 
 
@@ -247,7 +248,7 @@ async def _bring_back(c: httpx.AsyncClient, item: dict, **meta) -> dict:
     part.replace(dest)
     out = {**{k: v for k, v in item.items() if k not in ("id", "file", "inputs", "job", "took", "note")},
            "id": gid, "file": dest.name, "made_on": host_name(), **meta}
-    (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(out))
+    (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(out), encoding="utf-8")
     try:
         await c.delete(f"/api/gallery/{item['id']}")
     except httpx.HTTPError:

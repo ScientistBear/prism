@@ -31,6 +31,8 @@ if (-not (Up)) {
   }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Log) | Out-Null
   Add-Content -Path $Log -Value "`r`n==== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') starting Prism ===="
+  # UTF-8 everywhere, whatever language Windows is set to (Prism and the engines it starts)
+  $env:PYTHONUTF8 = "1"
   # a hidden console: the engines and tools Prism runs share it, so no windows flash up
   Start-Process -FilePath $Py -ArgumentList @("`"$Root\run.py`"", "--port", "$Port", "--log", "`"$Log`"") `
     -WorkingDirectory $Root -WindowStyle Hidden

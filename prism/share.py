@@ -23,6 +23,7 @@ import re
 import secrets
 import socket
 import time
+from urllib.parse import unquote
 
 from . import config
 
@@ -95,7 +96,7 @@ async def admit(method: str, path: str, headers) -> tuple[str | None, str | None
         return None, "Not shared", ""
     # Tailscale tells us which device it is (its address); Ollama's requests don't carry Prism's header
     ip = (headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    name = await _device(ip) or (headers.get("x-prism-borrower") or "").strip()[:64] or ip or "another computer"
+    name = await _device(ip) or unquote(headers.get("x-prism-borrower") or "").strip()[:64] or ip or "another computer"
     b = borrowers.setdefault(name, {"login": headers.get("tailscale-user-login", ""), "requests": 0, "jobs": 0, "chats": 0, "first": time.time()})
     b["last"] = time.time()
     b["requests"] += 1

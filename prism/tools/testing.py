@@ -36,7 +36,7 @@ def _detect(root: Path) -> tuple[str, str] | None:
     pj = root / "package.json"
     if pj.exists():
         try:
-            test = (json.loads(pj.read_text()).get("scripts") or {}).get("test", "")
+            test = (json.loads(pj.read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
         except Exception:
             test = ""
         if test and "no test specified" not in test:
@@ -49,10 +49,10 @@ def _detect(root: Path) -> tuple[str, str] | None:
     py_tests = (list(root.glob("test_*.py")) + list(root.glob("*_test.py")) + list(root.glob("tests/**/*.py"))
                 + list(root.glob("test/**/*.py")) + list(root.glob("**/tests/test_*.py"))[:5])
     pyproject = root / "pyproject.toml"
-    if py_tests or (root / "pytest.ini").exists() or (pyproject.exists() and "[tool.pytest" in pyproject.read_text(errors="ignore")):
+    if py_tests or (root / "pytest.ini").exists() or (pyproject.exists() and "[tool.pytest" in pyproject.read_text(encoding="utf-8", errors="ignore")):
         return "python -m pytest -q -x --no-header -p no:cacheprovider 2>&1 | tail -80", "pytest"
     mk = root / "Makefile"
-    if mk.exists() and re.search(r"^test\s*:", mk.read_text(errors="ignore"), re.M):
+    if mk.exists() and re.search(r"^test\s*:", mk.read_text(encoding="utf-8", errors="ignore"), re.M):
         return "make test", "make test"
     return None
 

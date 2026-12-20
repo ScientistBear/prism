@@ -61,13 +61,13 @@ async def get_datetime(args: dict, ctx: Ctx) -> ToolResult:
 
 def load_memories() -> list[dict]:
     try:
-        return json.loads(MEMORY.read_text())
+        return json.loads(MEMORY.read_text(encoding="utf-8"))
     except Exception:
         return []
 
 
 def save_memories(items: list[dict]):
-    MEMORY.write_text(json.dumps(items, indent=1))
+    MEMORY.write_text(json.dumps(items, indent=1), encoding="utf-8")
 
 
 async def save_memory(args: dict, ctx: Ctx) -> ToolResult:

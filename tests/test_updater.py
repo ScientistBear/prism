@@ -49,7 +49,7 @@ def test_update_fast_forwards(repos, monkeypatch):
     st = updater._check()
     assert st["behind"] == 2 and st["changes"] == ["Fix a crash", "Faster video"]
     updater._apply()
-    assert (work / "app.py").read_text() == "v = 3\n" and updater.state["behind"] == 0
+    assert (work / "app.py").read_text(encoding="utf-8") == "v = 3\n" and updater.state["behind"] == 0
     assert not installs  # requirements.txt didn't change
 
 
@@ -63,12 +63,12 @@ def test_new_packages_installed_or_rolled_back(repos, monkeypatch):
     monkeypatch.setattr(updater, "_install_requirements", fail)
     with pytest.raises(RuntimeError, match="no newpkg"):
         updater._apply()
-    assert (work / "app.py").read_text() == "v = 1\n"  # still the version that works
+    assert (work / "app.py").read_text(encoding="utf-8") == "v = 1\n"  # still the version that works
     installs = []
     monkeypatch.setattr(updater, "_install_requirements", lambda: installs.append(1))
     updater._check()
     updater._apply()
-    assert installs and (work / "app.py").read_text() == "v = 2\n"
+    assert installs and (work / "app.py").read_text(encoding="utf-8") == "v = 2\n"
 
 
 def test_never_overwrites_local_changes(repos):
@@ -79,7 +79,7 @@ def test_never_overwrites_local_changes(repos):
     assert st["dirty"] and st["behind"] == 1
     with pytest.raises(RuntimeError, match="changes of its own"):
         updater._apply()
-    assert (work / "app.py").read_text() == "v = 'mine'\n"
+    assert (work / "app.py").read_text(encoding="utf-8") == "v = 'mine'\n"
 
 
 def test_not_a_git_copy(tmp_path, monkeypatch):

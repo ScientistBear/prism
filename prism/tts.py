@@ -326,7 +326,7 @@ class Zonos(Backend):
     def language_codes(self) -> list[tuple[str, str]]:
         if self._langs is None:
             try:
-                reg = json.loads((self.folder() / "model/src/zonos3/registries/languages.json").read_text())
+                reg = json.loads((self.folder() / "model/src/zonos3/registries/languages.json").read_text(encoding="utf-8"))
                 Zonos._langs = [(x["label"], x["code"]) for x in reg["server"]]
             except Exception:
                 Zonos._langs = [("US English", "en_us")]
@@ -340,7 +340,7 @@ class Zonos(Backend):
         """Its built-in voices, from the table in assets/default_voices/README.md."""
         d = self.folder()
         try:
-            text = (d / "assets/default_voices/README.md").read_text()
+            text = (d / "assets/default_voices/README.md").read_text(encoding="utf-8")
         except Exception:
             return []
         out, lang = [], "English"
@@ -360,7 +360,7 @@ class Zonos(Backend):
         """Studio control ids with doses -> the request's "<set>.<direction>": dose."""
         if Zonos._bundle is None:
             try:
-                b = json.loads((self.folder() / "assets/steering/studio_bundle_mect60k_x10.json").read_text())
+                b = json.loads((self.folder() / "assets/steering/studio_bundle_mect60k_x10.json").read_text(encoding="utf-8"))
                 Zonos._bundle = {c["id"]: c for c in b["ui"]["controls"]}
             except Exception:
                 Zonos._bundle = {}
@@ -544,7 +544,7 @@ def voices() -> list[dict]:
                  "description": f"{d} Native language: {lang}.", "builtin": True, "models": ["qwen3"]} for n, d, lang in QWEN_SPEAKERS]
     for d in sorted(VOICES_DIR.iterdir(), key=lambda p: p.stat().st_mtime):
         try:
-            meta = json.loads((d / "voice.json").read_text())
+            meta = json.loads((d / "voice.json").read_text(encoding="utf-8"))
             out.append({**meta, "builtin": False, "models": no_words if qwen_only(meta) else both})
         except Exception:
             continue
@@ -586,7 +586,7 @@ def add_voice(name: str, audio: bytes, transcript: str, instruction: str = "") -
     d.mkdir(parents=True)
     (d / "ref.wav").write_bytes(audio)
     meta = {"id": vid, "name": name, "kind": "cloned", "ref_text": transcript, "instruction": instruction.strip(), "created": time.time()}
-    (d / "voice.json").write_text(json.dumps(meta))
+    (d / "voice.json").write_text(json.dumps(meta), encoding="utf-8")
     return meta
 
 
@@ -807,5 +807,5 @@ async def speak_to_gallery(text: str, voice: str | None = None, instruction: str
     meta = {"id": gid, "file": f"{gid}.wav", "kind": "audio", "template": f"tts_{b.id}", "model": b.title,
             "prompt": text, "params": {k: v for k, v in info.items() if v is not None and k not in ("voice_id", "took", "parts", "segments", "note")},
             "created": time.time(), "source": source, "duration": info["seconds"], "segments": info["segments"]}
-    (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta))
+    (config.GALLERY_DIR / f"{gid}.json").write_text(json.dumps(meta), encoding="utf-8")
     return {**meta, "took": info["took"], "note": info["note"]}

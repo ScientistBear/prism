@@ -28,7 +28,7 @@ def _python() -> str:
 def claude() -> dict:
     cmd = f"claude mcp add --scope user {NAME} -- {shlex.quote(_python())} {shlex.quote(str(SCRIPT))}"
     try:
-        added = SCRIPT.name in (Path.home() / ".claude.json").read_text(errors="ignore")
+        added = SCRIPT.name in (Path.home() / ".claude.json").read_text(encoding="utf-8", errors="ignore")
     except OSError:
         added = False
     return {"command": cmd, "added": added}
@@ -40,7 +40,7 @@ def codex_home() -> Path:
 
 def _codex_config() -> tuple[Path, str, dict]:
     p = codex_home() / "config.toml"
-    text = p.read_text() if p.exists() else ""
+    text = p.read_text(encoding="utf-8") if p.exists() else ""
     return p, text, (tomllib.loads(text) if text.strip() else {})
 
 
@@ -86,9 +86,9 @@ def codex_add() -> dict:
     tomllib.loads(new)  # must still be valid before anything is written
     p.parent.mkdir(parents=True, exist_ok=True)
     if text:
-        (p.parent / "config.toml.before-prism").write_text(text)  # a copy of how it was
+        (p.parent / "config.toml.before-prism").write_text(text, encoding="utf-8")  # a copy of how it was
     tmp = p.with_name(p.name + ".prism-tmp")
-    tmp.write_text(new)
+    tmp.write_text(new, encoding="utf-8")
     if p.exists():
         os.chmod(tmp, p.stat().st_mode & 0o777)
     os.replace(tmp, p)

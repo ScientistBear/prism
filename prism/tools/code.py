@@ -98,7 +98,7 @@ async def read_file(args: dict, ctx: Ctx) -> ToolResult:
     if not p.is_file():
         return ToolResult(f"{args['path']} is not a file.", error=True)
     try:
-        text = p.read_text(errors="replace")
+        text = p.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         return ToolResult(str(e), error=True)
     lines = text.splitlines()
@@ -117,9 +117,9 @@ async def write_file(args: dict, ctx: Ctx) -> ToolResult:
     except (PermissionError, KeyError) as e:
         return ToolResult(str(e), error=True)
     content = args.get("content", "")
-    old = p.read_text(errors="replace") if p.exists() else ""
+    old = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content)
+    p.write_text(content, encoding="utf-8")
     diff = _diff(old, content, _rel(ctx, p))
     verb = "Updated" if old else "Created"
     return ToolResult(f"{verb} {_rel(ctx, p)} ({len(content.splitlines())} lines).",
@@ -134,7 +134,7 @@ async def edit_file(args: dict, ctx: Ctx) -> ToolResult:
     if not p.is_file():
         return ToolResult(f"{args['path']} does not exist. Use write_file to create it.", error=True)
     old_s, new_s = args.get("old_string", ""), args.get("new_string", "")
-    text = p.read_text(errors="replace")
+    text = p.read_text(encoding="utf-8", errors="replace")
     n = text.count(old_s) if old_s else 0
     if n == 0 and old_s:
         # models often paste read_file's line-number gutter along with the code
@@ -156,7 +156,7 @@ async def edit_file(args: dict, ctx: Ctx) -> ToolResult:
         return ToolResult(f"old_string appears {n} times in {args['path']}. Add surrounding lines to make it unique or set replace_all.", error=True)
     else:
         new_text = text.replace(old_s, new_s) if args.get("replace_all") else text.replace(old_s, new_s, 1)
-    p.write_text(new_text)
+    p.write_text(new_text, encoding="utf-8")
     diff = _diff(text, new_text, _rel(ctx, p))
     return ToolResult(f"Edited {_rel(ctx, p)}.", display={"kind": "diff", "path": _rel(ctx, p), "diff": diff})
 
@@ -183,7 +183,7 @@ async def search_files(args: dict, ctx: Ctx) -> ToolResult:
                 try:
                     if fp.stat().st_size > 2_000_000:
                         continue
-                    with open(fp, errors="ignore") as fh:
+                    with open(fp, encoding="utf-8", errors="ignore") as fh:
                         for i, line in enumerate(fh, 1):
                             if rx.search(line):
                                 hits.append(f"{_rel(ctx, fp)}:{i}: {line.rstrip()[:200]}")
@@ -287,7 +287,7 @@ async def run_python(args: dict, ctx: Ctx) -> ToolResult:
     cwd.mkdir(parents=True, exist_ok=True)
     before = {p: p.stat().st_mtime for p in cwd.iterdir() if p.is_file()}
     script = config.SANDBOX_DIR / f"_run_{uuid.uuid4().hex[:8]}.py"
-    script.write_text(PY_PRELUDE + "\n" + code_s + "\n\ntry:\n    _plt.show()\nexcept Exception:\n    pass\n")
+    script.write_text(PY_PRELUDE + "\n" + code_s + "\n\ntry:\n    _plt.show()\nexcept Exception:\n    pass\n", encoding="utf-8")
     timeout = max(5, min(int(args.get("timeout") or 90), 900))
     try:
         code, text, dt = await _exec([sys.executable, "-u", str(script)], cwd, timeout, ctx, env={"MPLBACKEND": "Agg", "PYTHONUNBUFFERED": "1"})

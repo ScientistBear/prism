@@ -282,7 +282,7 @@ async def fetch(client: httpx.AsyncClient, url: str, dest: Path, headers: dict, 
         segs = None
         if meta_p.exists() and part.exists():
             try:
-                m = json.loads(meta_p.read_text())
+                m = json.loads(meta_p.read_text(encoding="utf-8"))
                 if m.get("size") == size and m.get("url") == url:
                     segs = m["segments"]
             except Exception:
@@ -297,7 +297,7 @@ async def fetch(client: httpx.AsyncClient, url: str, dest: Path, headers: dict, 
 
         def save_meta(force=False):
             if force or time.time() - last_save[0] > 2:
-                meta_p.write_text(json.dumps({"url": url, "size": size, "segments": segs}))
+                meta_p.write_text(json.dumps({"url": url, "size": size, "segments": segs}), encoding="utf-8")
                 last_save[0] = time.time()
 
         # Connections to a CDN differ a lot in speed. With one fixed piece each, the fast ones finish and the file

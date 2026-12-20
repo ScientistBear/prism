@@ -63,7 +63,7 @@ async def join(clips: list[Path], dest: Path) -> Path:
         shutil.copy2(clips[0], dest)
         return dest
     lst = dest.with_suffix(".txt")
-    lst.write_text("".join(f"file '{c.resolve().as_posix()}'\n" for c in clips))
+    lst.write_text("".join(f"file '{c.resolve().as_posix()}'\n" for c in clips), encoding="utf-8")
     tmp = dest.with_name(dest.stem + ".part" + dest.suffix)
     try:
         try:

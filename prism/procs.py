@@ -82,7 +82,7 @@ MARKER = config.DATA / "engines.json"
 
 def _marks() -> dict:
     try:
-        return json.loads(MARKER.read_text())
+        return json.loads(MARKER.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -91,7 +91,7 @@ def _mark(name: str, on: bool, pid: int = 0):
     m = _marks()
     m[name] = on
     m[f"{name}_pid"] = pid if on else 0
-    MARKER.write_text(json.dumps(m))
+    MARKER.write_text(json.dumps(m), encoding="utf-8")
 
 
 def _spawn(engine: Engine, args: list[str], cwd: str | None = None, env: dict | None = None):
