@@ -1339,7 +1339,7 @@ async def fs_save(req: Request):
     body = await req.json()
     base, p = _ws_path(body.get("root", ""), body["path"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(body.get("content", ""), encoding="utf-8")
+    p.write_text(body.get("content", ""), encoding="utf-8", newline="")
     return {"ok": True}
 
 

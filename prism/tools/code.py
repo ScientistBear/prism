@@ -119,7 +119,7 @@ async def write_file(args: dict, ctx: Ctx) -> ToolResult:
     content = args.get("content", "")
     old = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8")
+    p.write_text(content, encoding="utf-8", newline="")  # exactly as given, on Windows too
     diff = _diff(old, content, _rel(ctx, p))
     verb = "Updated" if old else "Created"
     return ToolResult(f"{verb} {_rel(ctx, p)} ({len(content.splitlines())} lines).",
@@ -156,7 +156,7 @@ async def edit_file(args: dict, ctx: Ctx) -> ToolResult:
         return ToolResult(f"old_string appears {n} times in {args['path']}. Add surrounding lines to make it unique or set replace_all.", error=True)
     else:
         new_text = text.replace(old_s, new_s) if args.get("replace_all") else text.replace(old_s, new_s, 1)
-    p.write_text(new_text, encoding="utf-8")
+    p.write_text(new_text, encoding="utf-8", newline="")  # exactly as given, on Windows too
     diff = _diff(text, new_text, _rel(ctx, p))
     return ToolResult(f"Edited {_rel(ctx, p)}.", display={"kind": "diff", "path": _rel(ctx, p), "diff": diff})
 
