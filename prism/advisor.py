@@ -95,15 +95,8 @@ def tier_for(vram_gb: float | None) -> str:
 
 
 def _cpu() -> dict:
-    name = platform.processor() or ""
-    try:
-        for line in open("/proc/cpuinfo"):
-            if line.startswith("model name"):
-                name = line.split(":", 1)[1].strip()
-                break
-    except Exception:
-        pass
-    return {"name": name or platform.machine(), "cores": os.cpu_count() or 0}
+    from . import system
+    return {"name": system.cpu_name() or platform.machine(), "cores": os.cpu_count() or 0}
 
 
 def _disk() -> dict:

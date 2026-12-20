@@ -261,7 +261,11 @@ async def shutdown_server(request: Request):
     be no way to start it again."""
     if remote.is_remote(request.headers) or (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
         raise HTTPException(403, "Prism can only be stopped from this computer")
-    asyncio.get_running_loop().call_later(0.3, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    from . import updater
+    if updater.SERVER is not None:  # a clean stop, so the engines Prism started are stopped too (Windows has no SIGTERM)
+        asyncio.get_running_loop().call_later(0.3, lambda: setattr(updater.SERVER, "should_exit", True))
+    else:
+        asyncio.get_running_loop().call_later(0.3, lambda: os.kill(os.getpid(), signal.SIGTERM))
     return {"ok": True}
 
 

@@ -75,7 +75,7 @@ class Backend:
 
     def python(self) -> Path | None:
         d = self.folder()
-        p = d / ".venv" / "bin" / "python" if d else None
+        p = procs.system.venv_python(d) if d else None
         return p if p and p.exists() else None
 
     def installed(self) -> bool:
@@ -282,8 +282,8 @@ class Zonos(Backend):
                 return Path(c)
         return None
 
-    def installed(self):
-        return super().installed() and bool(self.cuda())
+    def installed(self):  # its server is Linux shell scripts
+        return not procs.system.WINDOWS and super().installed() and bool(self.cuda())
 
     def command(self):
         # its kernels compile with the GCC 14 installed beside CUDA 12.8 (CUDA 12.8 refuses newer compilers)
@@ -304,9 +304,10 @@ class Zonos(Backend):
         if not self.engine.started_by_us:
             return False
         procs._kill(self.engine, self.pattern())
-        import subprocess
-        time.sleep(2)
-        subprocess.run(procs.host_cmd(["pkill", "-KILL", "-f", self.pattern()]), timeout=5, capture_output=True)
+        if not procs.system.WINDOWS:
+            import subprocess
+            time.sleep(2)
+            subprocess.run(procs.host_cmd(["pkill", "-KILL", "-f", self.pattern()]), timeout=5, capture_output=True)
         self.engine.proc = None
         log.info("%s stopped", self.title)
         return True

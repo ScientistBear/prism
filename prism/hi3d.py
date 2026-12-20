@@ -20,7 +20,7 @@ import re
 import signal
 from pathlib import Path
 
-from . import config, procs
+from . import config, procs, system
 
 log = logging.getLogger("prism.hi3d")
 
@@ -45,7 +45,7 @@ def folder() -> Path | None:
 
 def python() -> Path | None:
     d = folder()
-    p = d / ".venv" / "bin" / "python" if d else None
+    p = system.venv_python(d) if d else None
     return p if p and p.exists() else None
 
 
@@ -94,12 +94,16 @@ async def refine(image: Path, mesh: Path, out: Path, resolution: int = 1024, ste
         args.append("--offload")
     if remove_background:
         args.append("--remove-background")
-    env_args = ["env", "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True", "HF_HUB_OFFLINE=1"]
+    env = {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True", "HF_HUB_OFFLINE": "1"}
     log.info("Hi3D: %s", " ".join(args))
     log_path = config.DATA / "logs" / "hi3d.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    proc = await asyncio.create_subprocess_exec(*procs.host_cmd(env_args + args), stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+    if procs.HOST_EXEC:  # the host doesn't see this container's environment
+        argv, env_kw = procs.host_cmd(["env", *[f"{k}={v}" for k, v in env.items()], *args]), {}
+    else:
+        argv, env_kw = args, {"env": {**os.environ, **env}}
+    proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT, **env_kw, **system.detached())
     info: dict = {}
     tail: list[str] = []
     try:
@@ -130,9 +134,11 @@ async def refine(image: Path, mesh: Path, out: Path, resolution: int = 1024, ste
 def _stop(proc):
     """Stop a refinement: the host-side Python is what holds the card, so stop it by its arguments too."""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        system.kill_tree(proc.pid, force=system.WINDOWS)
     except Exception:
         pass
+    if system.WINDOWS:
+        return
     try:
         import subprocess
         subprocess.run(procs.host_cmd(["pkill", "-f", r"^[^ ]*python[0-9.]* [^ ]*hi3d_refin[e]\.py "]), timeout=10)

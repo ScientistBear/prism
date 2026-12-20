@@ -21,7 +21,7 @@ import os
 import time
 from urllib.parse import urlsplit
 
-from . import config, procs
+from . import config, procs, system
 
 log = logging.getLogger("prism.remote")
 
@@ -62,7 +62,7 @@ def _json_from(out: str) -> dict:
 
 
 async def _serve_config() -> dict:
-    code, out = await procs.host_run(["tailscale", "serve", "status", "--json"], timeout=8)
+    code, out = await procs.host_run([system.tailscale(), "serve", "status", "--json"], timeout=8)
     if code != 0:
         return {}
     try:
@@ -76,7 +76,7 @@ async def status(refresh: bool = False) -> dict:
     if not refresh and _cache["status"] and time.time() - _cache["at"] < 30:
         return _cache["status"]
     st: dict = {"installed": True, "running": False, "enabled": False, "port": remote_port()}
-    code, out = await procs.host_run(["tailscale", "status", "--json"], timeout=8)
+    code, out = await procs.host_run([system.tailscale(), "status", "--json"], timeout=8)
     try:
         d = _json_from(out)
     except ValueError:
@@ -122,7 +122,7 @@ async def enable() -> dict:
     if st.get("conflict"):
         raise RemoteError(f"Port {port} on your tailnet is already used by something else. Pick another port.")
     code, out = await procs.host_run(
-        ["tailscale", "serve", "--bg", f"--https={port}", f"http://127.0.0.1:{local_port()}"], timeout=40)
+        [system.tailscale(), "serve", "--bg", f"--https={port}", f"http://127.0.0.1:{local_port()}"], timeout=40)
     if code != 0:
         raise RemoteError(out.strip()[-400:] or "tailscale serve failed")
     log.info("remote access on at https://%s:%s", st["dns"], port)
@@ -132,7 +132,7 @@ async def enable() -> dict:
 async def disable() -> dict:
     st = await status(refresh=True)
     if st.get("enabled"):
-        code, out = await procs.host_run(["tailscale", "serve", f"--https={st['port']}", "off"], timeout=20)
+        code, out = await procs.host_run([system.tailscale(), "serve", f"--https={st['port']}", "off"], timeout=20)
         if code != 0:
             raise RemoteError(out.strip()[-400:] or "tailscale serve off failed")
         log.info("remote access off")

@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import chats, config, ollama
+from . import chats, config, ollama, system
 from .catalog import catalog
 from .comfy import comfy
 from .tools import Ctx, ToolResult, build_tools
@@ -97,7 +97,7 @@ How to work:
    failed request it reports. Look at its screenshot when you can see images. Don't stop at code you haven't run.
 4. Use web_search/fetch_url for library docs and error messages you don't recognise.
 5. Keep the user in the loop: a short plan before big changes, and a concise summary at the end of what changed and how you checked it.
-Shell: bash on {platform}. `python`, `pytest` and `uv` are on PATH (use `uv venv` / `uv pip install` for project dependencies). Commands run in the project folder; quote carefully.
+Shell: {shell} on {platform}. `python`, `pytest` and `uv` are on PATH (use `uv venv` / `uv pip install` for project dependencies). Commands run in the project folder; quote carefully.
 Follow the project's existing style. Don't create files that weren't needed. Don't run destructive commands (rm -rf, git reset --hard, force-push) unless asked.
 {memories}{custom}{goal}"""
 
@@ -144,7 +144,7 @@ def system_prompt(chat: dict, model: str, s: dict, tools_on: bool) -> str:
     if chat.get("mode") == "code":
         import platform
         text = CODE_SYSTEM.format(model=model, now=now, workspace=_workspace(chat, s), memories=memories, custom=custom,
-                                  platform=f"{platform.system()} {platform.release()}", goal=goal)
+                                  platform=system.os_name(), shell=system.shell()[1], goal=goal)
     else:
         text = CHAT_SYSTEM.format(model=model, now=now, models=_models_note() if tools_on else "", memories=memories, custom=custom) + goal
     if not tools_on:

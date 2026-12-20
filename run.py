@@ -33,7 +33,12 @@ def main():
     ap.add_argument("--port", type=int, default=int(os.environ.get("PRISM_PORT", 8420)))
     ap.add_argument("--host", default=os.environ.get("PRISM_HOST", "127.0.0.1"))
     ap.add_argument("--open", action="store_true", help="open the UI in a browser")
+    ap.add_argument("--log", help="write output to this file (the Windows launcher runs Prism without a console)")
     args = ap.parse_args()
+    if args.log or sys.stdout is None:  # pythonw.exe has no stdout at all
+        log_path = Path(args.log) if args.log else ROOT / "data" / "logs" / "prism.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(log_path, "a", buffering=1, encoding="utf-8", errors="replace")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
     for noisy in ("httpx", "httpcore", "websockets"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -46,8 +51,9 @@ def main():
     os.environ["PRISM_HOST"] = args.host
     from prism import procs
     from prism.server import app
-    # a closed terminal sends SIGHUP: treat it like Ctrl+C so the engines get stopped
-    signal.signal(signal.SIGHUP, lambda *_: os.kill(os.getpid(), signal.SIGTERM))
+    # a closed terminal sends SIGHUP: treat it like Ctrl+C so the engines get stopped (Windows has no SIGHUP)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, lambda *_: os.kill(os.getpid(), signal.SIGTERM))
     from prism import updater
     server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=2))
     updater.SERVER = server  # an update stops it with should_exit (a signal would end the process after shutdown)
@@ -58,9 +64,10 @@ def main():
     finally:
         if not updater.RESTART:
             procs.shutdown()  # stop the engines Prism started, even if the server didn't shut down cleanly
-    if updater.RESTART:  # updated: start the new version in this same process (the engines keep running)
+    if updater.RESTART:  # updated: start the new version (in this same process on Linux; the engines keep running)
         print("\n  Prism updated: restarting\n", flush=True)
-        os.execv(sys.executable, sys.orig_argv)
+        from prism import system
+        system.restart_self()
 
 
 if __name__ == "__main__":

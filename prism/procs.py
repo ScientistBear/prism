@@ -1,7 +1,8 @@
 """Start and stop the engines (Ollama, ComfyUI) and read the GPU.
 
 When Prism runs inside a distrobox/toolbox container the NVIDIA driver and the engines live
-on the host, so commands are hopped there with distrobox-host-exec.
+on the host, so commands are hopped there with distrobox-host-exec. On Windows they run directly,
+with no console window, and are stopped by process id.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config
+from . import config, system
 
 log = logging.getLogger("prism.procs")
 
@@ -31,7 +32,8 @@ def host_cmd(args: list[str]) -> list[str]:
 async def host_run(args: list[str], timeout: float = 10) -> tuple[int, str]:
     try:
         proc = await asyncio.create_subprocess_exec(
-            *host_cmd(args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+            *host_cmd(args), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            **({"creationflags": subprocess.CREATE_NO_WINDOW} if system.WINDOWS else {}),
         )
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
         return proc.returncode or 0, out.decode(errors="replace")
@@ -83,19 +85,21 @@ def _marks() -> dict:
         return {}
 
 
-def _mark(name: str, on: bool):
+def _mark(name: str, on: bool, pid: int = 0):
     m = _marks()
     m[name] = on
+    m[f"{name}_pid"] = pid if on else 0
     MARKER.write_text(json.dumps(m))
 
 
-def _spawn(engine: Engine, args: list[str], cwd: str | None = None):
+def _spawn(engine: Engine, args: list[str], cwd: str | None = None, env: dict | None = None):
     fh = open(engine.logfile, "ab")
     engine.proc = subprocess.Popen(
-        args, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True
+        args, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        env={**os.environ, **env} if env else None, **system.detached(),
     )
     engine.started_by_us = True
-    _mark(engine.name, True)
+    _mark(engine.name, True, engine.proc.pid)
 
 
 def adopt():
@@ -122,18 +126,25 @@ async def ensure_ollama(wait: float = 30) -> bool:
         return await OLLAMA.starting
 
     async def start():
-        env = [
-            f"OLLAMA_FLASH_ATTENTION={'1' if s.get('ollama_flash_attention') else '0'}",
-            f"OLLAMA_KV_CACHE_TYPE={s.get('ollama_kv_cache') or 'f16'}",
-            "OLLAMA_MAX_LOADED_MODELS=1",
-            f"OLLAMA_HOST={s['ollama_url'].split('://', 1)[-1]}",
+        env = {
+            "OLLAMA_FLASH_ATTENTION": "1" if s.get("ollama_flash_attention") else "0",
+            "OLLAMA_KV_CACHE_TYPE": s.get("ollama_kv_cache") or "f16",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_HOST": s["ollama_url"].split("://", 1)[-1],
             # Ollama puts all its download parts on one HTTP/2 connection, which crawled at 2 MB/s from Hugging
             # Face here; over HTTP/1.1 each part gets its own connection (58 MB/s for the same model)
-            "GODEBUG=http2client=0",
-        ]
+            "GODEBUG": "http2client=0",
+        }
         log.info("starting ollama serve")
         try:
-            _spawn(OLLAMA, host_cmd(["env", *env, "ollama", "serve"]))
+            if HOST_EXEC:  # the host doesn't see this container's environment: pass it along
+                _spawn(OLLAMA, host_cmd(["env", *[f"{k}={v}" for k, v in env.items()], "ollama", "serve"]))
+            else:
+                exe = system.find_program("ollama", (r"%LOCALAPPDATA%\Programs\Ollama", r"%ProgramFiles%\Ollama"))
+                if not exe:
+                    OLLAMA.last_error = "Ollama isn't installed. Get it from ollama.com."
+                    return False
+                _spawn(OLLAMA, [exe, "serve"], env=env)
         except Exception as e:
             OLLAMA.last_error = f"could not start ollama: {e}"
             return False
@@ -170,13 +181,16 @@ async def ensure_comfy(wait: float = 120) -> bool:
         port = s["comfy_url"].rsplit(":", 1)[-1].strip("/")
         extra = ["--listen", "127.0.0.1", "--port", port, "--preview-method", "auto", "--disable-auto-launch"]
         run_sh = Path(cdir) / "run.sh"
-        venv_py = Path(cdir) / ".venv" / "bin" / "python"
-        if run_sh.exists():
+        venv_py = system.venv_python(Path(cdir))
+        portable_py = Path(cdir).parent / "python_embeded" / "python.exe"  # ComfyUI's Windows portable build
+        if run_sh.exists() and not system.WINDOWS:
             args = [str(run_sh), *extra]  # the user's launcher already knows how to reach the GPU
         elif venv_py.exists():
             args = host_cmd([str(venv_py), "main.py", *extra])
+        elif system.WINDOWS and portable_py.exists():
+            args = [str(portable_py), "-s", "main.py", "--windows-standalone-build", *extra]
         else:
-            args = host_cmd(["python3", "main.py", *extra])
+            args = host_cmd(["python" if system.WINDOWS else "python3", "main.py", *extra])
         for attempt in range(2):  # a previous instance may still be releasing the port
             log.info("starting ComfyUI: %s", " ".join(args))
             try:
@@ -222,6 +236,16 @@ def shutdown():
 
 
 def _kill(engine: Engine, pattern: str):
+    if system.WINDOWS:  # by process id: this run's, or the one a previous run started
+        pid = engine.proc.pid if engine.proc and engine.proc.poll() is None else int(_marks().get(f"{engine.name}_pid") or 0)
+        try:
+            system.kill_tree(pid)
+        except Exception:
+            pass
+        engine.proc = None
+        engine.started_by_us = False
+        _mark(engine.name, False)
+        return
     try:
         if engine.proc and engine.proc.poll() is None:
             engine.proc.terminate()
@@ -264,11 +288,4 @@ async def gpu_info() -> dict:
 
 
 def ram_info() -> dict:
-    try:
-        info = {}
-        for line in open("/proc/meminfo"):
-            k, v = line.split(":", 1)
-            info[k] = int(v.strip().split()[0]) * 1024
-        return {"total": info.get("MemTotal", 0), "available": info.get("MemAvailable", 0)}
-    except Exception:
-        return {}
+    return system.ram_info()

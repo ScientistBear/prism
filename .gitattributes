@@ -1,0 +1,4 @@
+# Windows scripts keep Windows line endings, whatever system checks them out
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.sh  text eol=lf

@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import config
+from .. import config, system
 from . import Ctx, Tool, ToolResult, obj
 
 IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", "dist", "build",
@@ -202,7 +202,7 @@ async def _exec(cmd: list[str], cwd: Path, timeout: int, ctx: Ctx, env: dict | N
     t0 = time.time()
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=str(cwd), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        env={**os.environ, **(env or {})}, start_new_session=True,
+        env={**os.environ, **(env or {})}, **system.detached(),
     )
     out = bytearray()
     last_emit = 0.0
@@ -227,7 +227,7 @@ async def _exec(cmd: list[str], cwd: Path, timeout: int, ctx: Ctx, env: dict | N
             code = await proc.wait()
         else:
             try:
-                os.killpg(proc.pid, 9)
+                system.kill_tree(proc.pid)
             except Exception:
                 proc.kill()
             out.extend(b"\n[stopped: " + (b"cancelled" if ctx.cancel.is_set() else f"timed out after {timeout}s".encode()) + b"]")
@@ -251,7 +251,8 @@ async def run_command(args: dict, ctx: Ctx) -> ToolResult:
     # and `pytest` work even on machines that only ship python3
     extra = [str(Path(sys.executable).parent), str(Path.home() / ".local" / "bin")]
     env = {"PATH": os.pathsep.join([os.environ.get("PATH", ""), *extra]), "PYTHONUNBUFFERED": "1"}
-    code, text, dt = await _exec(["bash", "-c", command], ctx.workspace, timeout, ctx, env=env)
+    prefix, _ = system.shell()
+    code, text, dt = await _exec([*prefix, command], ctx.workspace, timeout, ctx, env=env)
     head = f"$ {command}\n(exit code {code}, {dt:.1f}s)\n"
     return ToolResult(head + (text or "(no output)"), error=code not in (0,),
                       display={"kind": "command", "command": command, "exit": code, "output": text, "seconds": round(dt, 1)})
@@ -328,7 +329,7 @@ FILE_TOOLS = [
 
 RUN_COMMAND = Tool(
     "run_command",
-    "Run a shell command (bash) in the project folder: build, test, install packages, git, start scripts. Long-running servers will time out; prefer commands that finish.",
+    f"Run a shell command ({system.shell()[1]}) in the project folder: build, test, install packages, git, start scripts. Long-running servers will time out; prefer commands that finish.",
     obj({"command": {"type": "string"}, "timeout": {"type": "integer", "description": "Seconds before it is stopped (default 120)."}}, ["command"]),
     run_command, "Running a command", "terminal",
 )

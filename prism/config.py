@@ -24,7 +24,10 @@ for _d in (DATA, CHATS_DIR, GALLERY_DIR, UPLOADS_DIR, SANDBOX_DIR, LOGS_DIR, CAC
 
 
 def _find_comfy() -> str:
-    for cand in (os.environ.get("PRISM_COMFY_DIR"), ROOT.parent / "ComfyUI", Path.home() / "ComfyUI"):
+    # next to Prism, in your home folder, or ComfyUI's Windows portable build (ComfyUI_windows_portable\ComfyUI)
+    for cand in (os.environ.get("PRISM_COMFY_DIR"), ROOT.parent / "ComfyUI", Path.home() / "ComfyUI",
+                 ROOT.parent / "ComfyUI_windows_portable" / "ComfyUI", Path.home() / "ComfyUI_windows_portable" / "ComfyUI",
+                 Path.home() / "Desktop" / "ComfyUI_windows_portable" / "ComfyUI", Path.home() / "Downloads" / "ComfyUI_windows_portable" / "ComfyUI"):
         if cand and (Path(cand) / "main.py").exists():
             return str(Path(cand).resolve())
     return ""

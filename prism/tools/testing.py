@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .. import config
+from .. import config, system
 from . import Ctx, Tool, ToolResult, obj
 from .code import _exec, _resolve, run_command
 
@@ -71,9 +71,10 @@ async def run_tests(args: dict, ctx: Ctx) -> ToolResult:
                               "For a web page, use check_page.", error=True)
         cmd, what = found
     rel = os.path.relpath(root, ctx.workspace)
+    bash = "bash" in system.shell()[1]
     if rel != ".":
-        cmd = f"cd {json.dumps(rel)} && {cmd}"
-    if "|" in cmd:  # a failing test run piped into tail must still fail
+        cmd = f"cd {json.dumps(rel)} && {cmd}" if bash else f"Set-Location {json.dumps(rel)}; {cmd}"
+    if "|" in cmd and bash:  # a failing test run piped into tail must still fail
         cmd = f"set -o pipefail; {cmd}"
     res = await run_command({"command": cmd, "timeout": args.get("timeout") or 600}, ctx)
     verdict = "PASSED" if not res.error else "FAILED"
@@ -89,7 +90,14 @@ def find_browser() -> str | None:
     home = Path.home()
     cands += sorted(glob.glob(str(home / ".cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell")), reverse=True)
     cands += sorted(glob.glob(str(home / ".cache/ms-playwright/chromium-*/chrome-linux*/chrome")), reverse=True)
+    local = Path(os.environ.get("LOCALAPPDATA", home / "AppData/Local"))
+    cands += sorted(glob.glob(str(local / "ms-playwright/chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe")), reverse=True)
     cands += [shutil.which(n) or "" for n in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "brave-browser", "microsoft-edge")]
+    if system.WINDOWS:  # Chrome, Edge and Brave in their usual folders (Edge comes with Windows)
+        for base in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", ""), str(local)):
+            if base:
+                cands += [str(Path(base) / p) for p in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe",
+                                                        "BraveSoftware/Brave-Browser/Application/brave.exe")]
     return next((c for c in cands if c and os.access(c, os.X_OK)), None)
 
 
@@ -182,7 +190,7 @@ async def check_page(args: dict, ctx: Ctx) -> ToolResult:
     proc = await asyncio.create_subprocess_exec(
         browser, "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run",
         "--remote-debugging-port=0", f"--user-data-dir={profile}", f"--window-size={w},{h}", "about:blank",
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **system.detached())
     t0 = time.time()
     console, exceptions, failed, notes = [], [], [], []
     shot_rel, eval_out, title, text = None, None, "", ""
@@ -279,7 +287,7 @@ async def check_page(args: dict, ctx: Ctx) -> ToolResult:
         notes.append(f"Browser error: {e}")
     finally:
         with contextlib.suppress(Exception):
-            os.killpg(proc.pid, 9)
+            system.kill_tree(proc.pid)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(proc.wait(), 5)
         if server:

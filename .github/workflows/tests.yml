@@ -1,0 +1,62 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Python and packages
+        shell: bash
+        run: |
+          uv venv .venv -p 3.11
+          if [ "$RUNNER_OS" = "Windows" ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          uv pip install --python "$PY" -r requirements.txt
+      - name: Tests
+        shell: bash
+        run: '"$PY" -m pytest tests -q'
+      - name: Start Prism and try it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          (PRISM_NO_BROWSER=1 "$PY" run.py --port 8420 --log prism-ci.log &)
+          "$PY" tests/smoke.py http://127.0.0.1:8420
+      - name: Prism's log
+        if: always() && runner.os == 'Linux'
+        run: cat prism-ci.log || true
+
+  windows-install:
+    name: Install and start on Windows, as a user would
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install-Prism.bat (installs uv, Python, the packages and the shortcuts)
+        shell: cmd
+        run: echo.| Install-Prism.bat -NoEngines
+      - name: Shortcuts were made
+        shell: pwsh
+        run: |
+          $desk = Join-Path ([Environment]::GetFolderPath("Desktop")) "Prism.lnk"
+          if (-not (Test-Path $desk)) { throw "no desktop shortcut" }
+          $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($desk)
+          "$($lnk.TargetPath) $($lnk.Arguments)"
+      - name: Start Prism with the launcher
+        shell: cmd
+        run: Prism.bat -NoBrowser
+      - name: Try it
+        shell: pwsh
+        run: .venv\Scripts\python.exe tests\smoke.py http://127.0.0.1:8420
+      - name: Prism's log
+        if: always()
+        shell: pwsh
+        run: Get-Content data\logs\prism.log -ErrorAction SilentlyContinue

@@ -31,7 +31,8 @@ _task: asyncio.Task | None = None
 
 def _git(*args: str, timeout: float = 60) -> str:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
-    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=timeout, env=env)
+    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=timeout, env=env,
+                       **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"git {args[0]} failed")
     return r.stdout.strip()
@@ -115,7 +116,8 @@ def _req_hash() -> str:
 
 
 def _install_requirements():
-    uv = shutil.which("uv") or next((str(p) for p in (Path.home() / ".local/bin/uv", Path.home() / ".cargo/bin/uv") if p.exists()), None)
+    uv = shutil.which("uv") or next((str(p) for p in (Path.home() / ".local/bin/uv", Path.home() / ".cargo/bin/uv",
+                                                       Path.home() / ".local/bin/uv.exe", Path.home() / ".cargo/bin/uv.exe") if p.exists()), None)
     req = str(ROOT / "requirements.txt")
     cmd = [uv, "pip", "install", "--python", sys.executable, "-r", req] if uv else [sys.executable, "-m", "pip", "install", "-r", req]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)

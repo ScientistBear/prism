@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, procs
+from . import config, procs, system
 
 log = logging.getLogger("prism.sfx")
 
@@ -44,7 +44,7 @@ def folder() -> Path | None:
 
 def python() -> Path | None:
     d = folder()
-    p = d / "moss_soundeffect_v2" / ".venv" / "bin" / "python" if d else None
+    p = system.venv_python(d / "moss_soundeffect_v2") if d else None
     return p if p and p.exists() else None
 
 
