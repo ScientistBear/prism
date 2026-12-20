@@ -16,8 +16,8 @@ def test_a_closed_port_on_this_computer_is_known_at_once():
         s.bind(("127.0.0.1", 0))
         s.listen()
         open_port = s.getsockname()[1]
+        system._listen_cache = (0.0, frozenset())  # another test may have looked a moment ago
         assert not system.port_closed(f"http://127.0.0.1:{open_port}/health")
-        system._listen_cache = (0.0, frozenset())
     with socket.socket() as s:  # a port that was free a moment ago
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]

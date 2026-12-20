@@ -169,7 +169,7 @@ def _listening_ports() -> frozenset[int]:
     import time
     global _listen_cache
     at, ports = _listen_cache
-    if time.monotonic() - at < 0.5:
+    if time.monotonic() - at < 0.25:  # shared by the checks one request makes at once
         return ports
     get = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     found: set[int] = set()
