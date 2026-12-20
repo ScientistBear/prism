@@ -1,6 +1,8 @@
 """The Code agent's self-testing tools: test-runner detection, failing runs, and the page checker."""
 
 import asyncio
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,7 +30,9 @@ def test_detects_runners(tmp_path):
     assert "pytest" in _detect(tmp_path)[0]
 
 
-def test_failing_tests_fail(tmp_path):
+def test_failing_tests_fail(tmp_path, monkeypatch):
+    # the project's own `python` comes first on PATH; here that's the one running these tests (it has pytest)
+    monkeypatch.setenv("PATH", os.pathsep.join([os.path.dirname(sys.executable), os.environ.get("PATH", "")]))
     (tmp_path / "test_x.py").write_text("def test_bad():\n    assert 1 == 2\n")
     r = asyncio.run(run_tests({}, _ctx(tmp_path)))
     assert r.error and "FAILED" in r.text.splitlines()[0]

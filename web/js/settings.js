@@ -155,6 +155,112 @@ function RemotePanel() {
   </${Glass}>`;
 }
 
+// Lend this GPU to your other computers over Tailscale (share.py)
+function LendPanel() {
+  const remote = useStore((x) => x.remote);
+  const [st, setSt] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = async () => { try { setSt(await api.get('/api/share', { quiet: true })); } catch { /* offline */ } };
+  useEffect(() => { load(); }, [remote?.enabled]);
+  useEffect(() => {  // who's using it, while it's on
+    if (!st?.on) return;
+    const t = setInterval(load, 10000);
+    return () => clearInterval(t);
+  }, [st?.on]);
+  const set = async (body) => {
+    setBusy(true);
+    try { setSt(await api.post('/api/share', body)); } catch { /* toasted */ } finally { setBusy(false); }
+  };
+  const newKey = async () => {
+    if (!(await ask({ title: 'Make a new connection code?', icon: 'link', ok: 'New code',
+      body: 'Computers using the old code stop borrowing until you give them the new one.' }))) return;
+    set({ new_key: true });
+  };
+  let body;
+  if (!st) body = html`<p class="desc">Checking…</p>`;
+  else if (!st.remote) body = html`<p class="desc">Turn on <b>Remote access</b> above first: your other computers reach this one through it.</p>`;
+  else body = html`
+    <${Toggle} label="Lend this computer's GPU" disabled=${busy || remote?.via_remote} checked=${st.on} onChange=${(v) => set({ share_on: v })}
+      hint=${st.on ? 'On. Your other computers with the code below can use it.' : 'Your other computers on your Tailscale account can borrow it'} />
+    ${st.on && html`
+      <div class="lend-code">
+        <small>Connection code: paste it into <b>Borrow a GPU</b> in Prism on the other computer</small>
+        <code>${st.code}</code>
+        <div class="remote-btns">
+          <${Button} size="sm" icon="copy" onClick=${() => { copyText(st.code); toast('Copied', 'ok'); }}>Copy code</${Button}>
+          <${Button} size="sm" variant="ghost" icon="refresh" disabled=${busy} onClick=${newKey}>New code</${Button}>
+        </div>
+      </div>
+      <${Toggle} label="Chat models" hint="Its chats run on this computer's Ollama" checked=${st.chat} disabled=${busy} onChange=${(v) => set({ share_chat: v })} />
+      <${Toggle} label="Pictures, video, 3D, speech and sound" hint="Its jobs queue here with yours; results go back to it" checked=${st.media} disabled=${busy} onChange=${(v) => set({ share_media: v })} />
+      <div class="lend-users">
+        ${st.borrowers.length ? st.borrowers.map((b) => html`<div class="mcp-row"><span class=${cls('dot', b.ago < 90 && 'ok')}></span>
+            <b>${b.name}</b><small>${b.jobs} job${b.jobs === 1 ? '' : 's'} · ${b.chats} chat message${b.chats === 1 ? '' : 's'} · ${b.ago < 90 ? 'active now' : `last seen ${fmtAgo(b.ago)} ago`}</small></div>`)
+          : html`<small class="desc">No computer has borrowed it since Prism started.</small>`}
+      </div>`}
+    <p class="desc">Only devices signed in to your own Tailscale account (${remote?.owner || 'you'}) can connect, and only to models, jobs and speech: never your chats, files, settings or the shell tools.</p>`;
+  return html`<${Glass} class="panel" bezel=${20}>
+    <h3>Lend this GPU</h3>
+    <p class="desc">Let a weaker computer of yours use this one's graphics card. It keeps its own chats and gallery; the heavy work runs here.</p>
+    ${body}
+  </${Glass}>`;
+}
+
+const fmtAgo = (s) => (s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`);
+
+// Use another of your computers' GPU (borrow.py)
+function BorrowPanel({ s }) {
+  const [st, setSt] = useState(null);
+  const [code, setCode] = useState('');
+  const [found, setFound] = useState(null);
+  const [busy, setBusy] = useState('');
+  const load = async () => { try { setSt(await api.get('/api/borrow', { quiet: true })); } catch { /* offline */ } };
+  useEffect(() => { load(); }, []);
+  const after = async (r) => { setSt(r); await refreshStatus(); refreshModels?.(); };
+  const find = async () => {
+    setBusy('find');
+    try { setFound((await api.post('/api/borrow/find')).computers); } catch { setFound([]); } finally { setBusy(''); }
+  };
+  const connect = async (c) => {
+    setBusy('connect');
+    try { await after(await api.post('/api/borrow/connect', { code: c || code })); setCode(''); toast(`Using ${(await api.get('/api/borrow')).host_name}'s GPU`, 'ok'); }
+    catch { /* toasted */ } finally { setBusy(''); }
+  };
+  const set = async (body) => { setBusy('set'); try { await after(await api.post('/api/borrow', body)); } catch { /* toasted */ } finally { setBusy(''); } };
+  const stop = async () => { setBusy('stop'); try { await after(await api.post('/api/borrow/disconnect')); } finally { setBusy(''); } };
+  let body;
+  if (!st) body = html`<p class="desc">Checking…</p>`;
+  else if (st.on) body = html`
+    <div class="cloud-pod">
+      <div class="cloud-pod-head"><span class=${cls('dot', st.connected ? 'ok' : 'busy')}></span>
+        <b>${st.host_name}</b>${st.host?.gpu && html`<span>${st.host.gpu}${st.host.vram_gb ? ` · ${st.host.vram_gb} GB` : ''}</span>`}
+        <small>${st.connected ? 'Connected' : 'Not answering'}</small></div>
+      ${st.error && html`<small class="warn-text">${st.error}</small>`}
+    </div>
+    <${Toggle} label="Chat models" hint=${`Chats here use ${st.host_name}'s models`} checked=${st.chat} disabled=${!!busy} onChange=${(v) => set({ borrow_chat: v })} />
+    <${Toggle} label="Pictures, video, 3D, speech and sound" hint=${`Made on ${st.host_name}, kept in this gallery`} checked=${st.media} disabled=${!!busy} onChange=${(v) => set({ borrow_media: v })} />
+    <div class="remote-btns">
+      <${Button} size="sm" icon="refresh" disabled=${!!busy} onClick=${() => set({})}>Check again</${Button}>
+      <${Button} size="sm" variant="ghost" icon="x" disabled=${!!busy} onClick=${stop}>Stop borrowing</${Button}>
+    </div>`;
+  else body = html`
+    <${Field} label="Connection code" hint="On the computer with the GPU: Settings → Lend this GPU → Copy code">
+      <div class="row" style="display:flex;gap:8px">
+        <input class="input" style="flex:1" placeholder="https://…ts.net:8420#…" value=${code} onInput=${(e) => setCode(e.target.value.trim())}
+          onKeyDown=${(e) => e.key === 'Enter' && code && connect()} />
+        <${Button} size="sm" variant="primary" icon="link" disabled=${!code || !!busy} onClick=${() => connect()}>${busy === 'connect' ? 'Connecting…' : 'Connect'}</${Button}>
+      </div></${Field}>
+    <div class="remote-btns"><${Button} size="sm" variant="ghost" icon="search" disabled=${!!busy} onClick=${find}>${busy === 'find' ? 'Looking…' : 'Find my computers running Prism'}</${Button}></div>
+    ${found && html`<div class="lend-users">${found.length ? found.map((f) => html`<div class="mcp-row"><span class=${cls('dot', f.sharing && 'ok')}></span><b>${f.name}</b>
+        <small>${f.sharing ? 'lending its GPU: paste its code above' : 'not lending (turn on Lend this GPU there)'}</small></div>`)
+      : html`<small class="desc">None found. On the other computer, turn on Remote access and Lend this GPU.</small>`}</div>`}`;
+  return html`<${Glass} class="panel" bezel=${20}>
+    <h3>Borrow a GPU</h3>
+    <p class="desc">Use another of your computers' graphics card through Tailscale. Your chats, gallery and projects stay on this computer.</p>
+    ${body}
+  </${Glass}>`;
+}
+
 // Cloud GPU (RunPod): rent a bigger card by the hour; your own account and key
 const POD_STATE = { PROVISIONING: 'Renting the GPU', STARTING: 'Starting', RUNNING: 'Running', EXITED: 'Stopped', ERROR: 'Failed to start' };
 function CloudPanel({ s, save }) {
@@ -445,6 +551,8 @@ export function SettingsView({ active = true }) {
       </${Glass}>
 
       <${RemotePanel} />
+      <${LendPanel} />
+      <${BorrowPanel} s=${s} />
       <${CloudPanel} s=${s} save=${save} />
       <${UpdatePanel} s=${s} save=${save} />
       <${ClaudePanel} />

@@ -18,8 +18,10 @@ made of liquid glass.
 
 ## Install
 
-Prism is made for Linux with an NVIDIA graphics card (it's developed on an RTX 4080 with 16 GB). You
-need `git`, Python 3.11 and [uv](https://docs.astral.sh/uv/), plus the two engines below.
+Prism runs on Linux and Windows with an NVIDIA graphics card (it's developed on an RTX 4080 with
+16 GB). A computer without a strong card can [borrow one](#lend-or-borrow-a-gpu) from your other
+computers. On Linux you need `git`, Python 3.11 and [uv](https://docs.astral.sh/uv/), plus the two
+engines below. For Windows, see [Windows](#windows).
 
 ```bash
 git clone https://github.com/ScientistBear/prism.git Prism
@@ -51,6 +53,29 @@ It needs:
 
 Options: `--port` / `PRISM_PORT` (default 8420), `--host` / `PRISM_HOST`, and `PRISM_DATA` for
 where chats, the gallery and settings live (default `./data`).
+
+### Windows
+
+Install [Git for Windows](https://git-scm.com/download/win), then in PowerShell or a command prompt:
+
+```bat
+git clone https://github.com/ScientistBear/prism.git Prism
+cd Prism
+Install-Prism.bat
+```
+
+`Install-Prism.bat` installs uv (which brings its own Python 3.11), Prism's packages in `.venv`, and
+a **Prism** shortcut on the desktop and in the Start menu. It offers to install **Ollama** with
+winget. Say no if this computer will borrow another computer's GPU. For pictures, video and 3D on this
+computer, unpack the [ComfyUI Windows portable build](https://github.com/comfyanonymous/ComfyUI/releases)
+next to the Prism folder (`ComfyUI_windows_portable\ComfyUI` is found by itself) or set its folder
+in Settings → Engines.
+
+The shortcut (or `Prism.bat`) starts Prism in the background without a window and opens it in your
+browser; its log is `data\logs\prism.log`. Quit it from Settings → Engines → Quit Prism. The Code
+agent's shell is Git for Windows' bash when it's installed, PowerShell otherwise. ZONOS3-Mini and
+Hi3D need Linux; the other speech, sound and 3D models run on Windows when their folders are set up.
+GitHub Actions runs the tests on Windows and installs and starts Prism there on every push.
 
 ## Updates
 
@@ -128,6 +153,33 @@ shows that address with a QR code. On an iPhone, Share → Add to Home Screen in
 The tailnet needs HTTPS certificates turned on (Tailscale admin console → DNS). The computer must be
 on and Prism running; the desktop launcher starts it.
 
+
+## Lend or borrow a GPU
+
+A weaker computer of yours (a laptop, an old PC) can use your strong computer's graphics card over
+Tailscale. The weaker one keeps its own chats, gallery, projects and settings; the strong one runs
+its chat models and its picture, video, 3D, speech and sound jobs.
+
+On the computer with the GPU:
+
+1. Turn on **Settings → Remote access** (above).
+2. Turn on **Settings → Lend this GPU** and press **Copy code**.
+
+On the weaker computer (install Prism there too; it needs no engines):
+
+3. In **Settings → Borrow a GPU**, paste the code and press **Connect**.
+
+Its chat model list is now the strong computer's, and so is the Models page. A job is sent there with
+the pictures or clips it works on, runs in that computer's queue, and its results are copied back
+into this gallery and removed there. Chat models and media can be borrowed separately, and
+**Stop borrowing** switches back to this computer's own engines. **Lend this GPU** lists who has
+been using it.
+
+Only devices signed in to your own Tailscale account can connect (the same check as remote access),
+and the connection code's key must match. A borrower reaches only models, jobs, uploads, results and
+speech: never your chats, files, settings, the shell tools, updates or Quit. **New code** shuts out
+everyone using the old one. Model downloads started from the weaker computer go onto the strong one.
+
 ## How it works
 
 ```
@@ -135,13 +187,17 @@ browser (Preact + htm, no build step)
    │  REST + server-sent events
    ▼
 prism/server.py ── agent.py ── tools/ (web, media, code, misc)
-   │  └ remote.py (Tailscale serve, request guard)
+   │  ├ remote.py (Tailscale serve, request guard)
+   │  └ share.py / borrow.py (lend this GPU, or borrow another computer's)
    │                 │
    │                 └── ollama.py → Ollama  /api/chat (streaming, tools, thinking, num_ctx)
    ├── catalog.py + workflow.py → ComfyUI templates → API prompts
    ├── generate.py → comfy.py → ComfyUI  /prompt, websocket progress + previews
    └── downloads.py (Ollama pulls, 8-connection resumable HF downloads)
 ```
+
+`system.py` holds what differs between Linux and Windows: starting and stopping process trees,
+the Code agent's shell, venv paths, memory and CPU readouts, and restarting after an update.
 
 - **Context window.** The ring in the chat header shows how full the window was on the last
   reply. Click it to pick a size (2K up to the model's maximum). It also estimates the KV-cache
@@ -173,5 +229,7 @@ prism/server.py ── agent.py ── tools/ (web, media, code, misc)
 
 The suite covers the downloader (multi-connection, single stream, resume) against a local server,
 the template converter over every official template, file-edit tools, path containment, chat
-history reconstruction, the test and browser tools, the RunPod client (against a fake RunPod) and
-self-updating (against a throwaway git remote).
+history reconstruction, the test and browser tools, the RunPod client (against a fake RunPod),
+self-updating (against a throwaway git remote) and what a borrowing computer can and can't reach.
+`tests/smoke.py <address>` tries a running Prism's main pages and Quit; GitHub Actions runs
+all of it on Linux and Windows.

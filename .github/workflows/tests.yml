@@ -25,11 +25,13 @@ jobs:
           uv pip install --python "$PY" -r requirements.txt
       - name: Tests
         shell: bash
+        timeout-minutes: 10
         run: '"$PY" -m pytest tests -q'
       - name: Start Prism and try it (Linux)
         if: runner.os == 'Linux'
         run: |
           (PRISM_NO_BROWSER=1 "$PY" run.py --port 8420 --log prism-ci.log &)
+          sleep 2
           "$PY" tests/smoke.py http://127.0.0.1:8420
       - name: Prism's log
         if: always() && runner.os == 'Linux'
@@ -38,6 +40,7 @@ jobs:
   windows-install:
     name: Install and start on Windows, as a user would
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install-Prism.bat (installs uv, Python, the packages and the shortcuts)
@@ -52,7 +55,7 @@ jobs:
           "$($lnk.TargetPath) $($lnk.Arguments)"
       - name: Start Prism with the launcher
         shell: cmd
-        run: Prism.bat -NoBrowser
+        run: Prism.bat -NoBrowser -NoDialog
       - name: Try it
         shell: pwsh
         run: .venv\Scripts\python.exe tests\smoke.py http://127.0.0.1:8420

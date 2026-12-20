@@ -1238,3 +1238,11 @@ a.rail-meter:hover { background: var(--tint); }
 
 .mcp-row { display: flex; align-items: center; gap: 10px; min-height: 30px; }
 .mcp-ok { display: inline-flex; align-items: center; gap: 4px; color: var(--ok, #3ccf8e); font-size: 13px; }
+
+/* lend / borrow a GPU */
+.lend-code { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; padding: 12px; border-radius: 16px; background: var(--tint); }
+.lend-code code { font-size: 12px; word-break: break-all; user-select: all; color: var(--text-2); }
+.lend-users { display: flex; flex-direction: column; gap: 2px; margin: 8px 0; }
+.lend-users .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; }
+.lend-users .dot.ok { background: var(--ok, #3ccf8e); }
+.lend-users small { color: var(--text-3); }

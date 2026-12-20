@@ -167,6 +167,16 @@ class Catalog:
         self.entries: dict[str, dict] = {}
         self.flats: dict[str, tuple] = {}
         self._sig = None
+        # borrowing another computer's GPU (borrow.py): its models, as its Prism listed them
+        self.remote: dict[str, dict] | None = None
+
+    @property
+    def entries(self) -> dict[str, dict]:
+        return self.remote if self.remote is not None else self._local
+
+    @entries.setter
+    def entries(self, value: dict[str, dict]):
+        self._local = value
 
     def _signature(self, oi) -> tuple:
         td = templates_dir()
@@ -177,7 +187,7 @@ class Catalog:
 
     def build(self, object_info: dict):
         sig = self._signature(object_info)
-        if sig == self._sig and self.entries:
+        if sig == self._sig and self._local:
             return
         self.entries, self.flats = {}, {}
         td = templates_dir()
@@ -233,10 +243,10 @@ class Catalog:
                 self._add("user:" + p.stem, wf, object_info, meta=meta, kind_hint=None)
         from . import sfx  # MOSS-SoundEffect runs outside ComfyUI but is offered like any Sound model
         if sfx.installed():
-            self.entries[sfx.ID] = sfx.catalog_entry()
+            self._local[sfx.ID] = sfx.catalog_entry()
         from . import hi3d  # so does the Hi3D refiner (its own Python environment)
         if hi3d.installed():
-            self.entries[hi3d.ID] = hi3d.catalog_entry()
+            self._local[hi3d.ID] = hi3d.catalog_entry()
         self._sig = sig
 
     def _add(self, tid: str, wf: dict, oi: dict, meta: dict, kind_hint: str | None, overrides: dict | None = None):
@@ -311,9 +321,11 @@ class Catalog:
         else:
             entry["problems"] = problems[:5]
             entry["kind"] = kind_hint or "other"
-        self.entries[tid] = entry
+        self._local[tid] = entry
 
     def status(self, entry: dict, idx: dict) -> dict:
+        if self.remote is not None and entry.get("id") in self.remote:
+            return self.remote[entry["id"]]  # already checked on the other computer
         files = []
         for f in entry.get("files", []):
             present = is_present(f.get("directory") or "", f["name"], idx)

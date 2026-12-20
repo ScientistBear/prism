@@ -34,7 +34,7 @@ def get(path):
 def main():
     for _ in range(120):
         try:
-            httpx.get(BASE + "/api/status", timeout=2)
+            httpx.get(BASE + "/api/ping", timeout=5).raise_for_status()
             break
         except httpx.HTTPError:
             time.sleep(0.5)

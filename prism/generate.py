@@ -155,6 +155,9 @@ class Generator:
             push()
 
     async def _execute(self, job: GenJob, values: dict, images: list[Path], push):
+        from . import borrow
+        if borrow.wanted("media"):  # another of your computers' GPU: the whole job runs there
+            return await borrow.run_job(job, values, images, push)
         if values.get("endless"):
             return await self._execute_endless(job, values, images, push)
         engine = (catalog.entries.get(job.template) or {}).get("engine")

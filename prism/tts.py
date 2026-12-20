@@ -423,7 +423,15 @@ def title(model: str | None = None) -> str:
         return "Speech"
 
 
+def _borrowed() -> dict | None:
+    """Speech from another of your computers (borrow.py): what it last said it has."""
+    from . import borrow
+    return borrow.CACHE.get("tts") if borrow.wanted("media") else None
+
+
 def status() -> dict:
+    if (lent := _borrowed()) is not None:
+        return {k: v for k, v in lent.items() if k != "voices"}
     models = [b.status() for b in BACKENDS.values()]
     try:
         default = backend().id
@@ -434,6 +442,12 @@ def status() -> dict:
 
 
 async def overview() -> dict:
+    from . import borrow
+    if borrow.wanted("media"):
+        try:
+            return await borrow.tts_overview()
+        except Exception as e:  # noqa: BLE001
+            raise TTSError(f"Speech runs on {borrow.host_name()}, which isn't answering ({e}).") from None
     st = status()
     for m in st["models"]:
         m["up"] = await BACKENDS[m["id"]].up()
@@ -516,6 +530,8 @@ def _voice_path(vid: str) -> Path:
 
 
 def voices() -> list[dict]:
+    if (lent := _borrowed()) is not None:
+        return lent.get("voices") or []
     both = [b for b in BACKENDS if BACKENDS[b].installed()] or list(BACKENDS)
     no_words = [b for b in both if BACKENDS[b].clones_without_words]
     out = [{**p, "kind": "designed", "builtin": True, "models": both} for p in PRESETS]
@@ -686,6 +702,12 @@ async def synthesize(text: str, voice: str | None = None, instruction: str | Non
     """Speak `text`; returns (wav bytes, info). `instruction` directs delivery (or designs a voice).
     `model` picks Breeze TTS 2, Qwen3-TTS or ZONOS3-Mini (default: the one in Settings); a voice only one
     model has speaks with that model. ZONOS3 takes `mood` and `pace` in place of written directions."""
+    from . import borrow
+    if borrow.wanted("media"):  # another of your computers speaks it
+        try:
+            return await borrow.say({"text": text, "voice": voice, "instruction": instruction, "model": model, "language": language})
+        except borrow.BorrowError as e:
+            raise TTSError(str(e)) from None
     parts = split_text(text)
     if not parts:
         raise TTSError("There's nothing to say.")
@@ -771,6 +793,13 @@ async def speak_to_gallery(text: str, voice: str | None = None, instruction: str
                            cfg: float | None = None, seed: int | None = None, source: str = "studio",
                            model: str | None = None, language: str | None = None, mood: str | None = None,
                            pace: str | None = None) -> dict:
+    from . import borrow
+    if borrow.wanted("media"):  # spoken on another of your computers, kept in this gallery
+        try:
+            return await borrow.speak_to_gallery({"text": text, "voice": voice, "instruction": instruction, "cfg": cfg, "seed": seed,
+                                                  "source": source, "model": model, "language": language, "mood": mood, "pace": pace})
+        except borrow.BorrowError as e:
+            raise TTSError(str(e)) from None
     wav, info = await synthesize(text, voice, instruction, cfg, seed, model=model, language=language, mood=mood, pace=pace)
     b = BACKENDS[info["model"]]
     gid = "g_" + uuid.uuid4().hex[:10]

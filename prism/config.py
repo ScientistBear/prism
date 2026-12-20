@@ -74,7 +74,19 @@ DEFAULTS: dict = {
     "download_connections": 8,
     # remote access: the HTTPS port Prism gets on your tailnet (never 443/8443/10000, which Funnel can make public)
     "remote_port": 8420,
-    "auto_update": True,  # update from GitHub by itself, while nothing is running
+    "auto_update": True,
+    # lend this computer's GPU to your other computers over Tailscale (share.py)
+    "share_on": False,
+    "share_key": "",
+    "share_chat": True,
+    "share_media": True,
+    # or use another computer's GPU (borrow.py)
+    "borrow_on": False,
+    "borrow_url": "",        # https://<that machine>.<tailnet>.ts.net:<port>
+    "borrow_key": "",
+    "borrow_name": "",
+    "borrow_chat": True,
+    "borrow_media": True,  # update from GitHub by itself, while nothing is running
     "welcomed": False,  # the start-up helper (hardware scan, suggested models, tour) has been seen
     # cloud GPU (RunPod): your own account and key; one pod that runs ComfyUI and Ollama
     "runpod_api_key": "",

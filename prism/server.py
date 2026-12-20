@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import json
 import logging
@@ -16,6 +17,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -43,7 +45,8 @@ async def _warm():
         log.exception("ollama warmup")
     try:
         s = config.load()
-        if s.get("manage_comfy") and s.get("comfy_dir"):
+        from . import borrow
+        if s.get("manage_comfy") and s.get("comfy_dir") and not borrow.wanted("media"):
             await comfy.ensure()
             oi = await comfy.object_info(refresh=True)
             catalog.build(oi)
@@ -76,6 +79,8 @@ async def lifespan(app: FastAPI):
             catalog.build(oi)
         except Exception:
             log.exception("catalog build")
+    from . import borrow
+    borrow.start_watch()  # using another computer's GPU: point chat at it and keep its model list
     warm = asyncio.create_task(_warm())
     from . import cloud
     cloud.start_watch()  # stops the cloud GPU when it's idle
@@ -111,6 +116,18 @@ async def guard(request: Request, call_next):
     if why:
         log.warning("refused %s %s: %s", request.method, request.url.path, why)
         return JSONResponse({"detail": why}, status_code=403)
+    path = request.url.path
+    if path.startswith("/api/share/") and path != "/api/share/hello":
+        # another of your computers borrowing this GPU: check its key, then serve the route it names (share.py)
+        from . import share
+        rest, why, who = await share.admit(request.method, path, request.headers)
+        if why:
+            log.warning("share: refused %s %s: %s", request.method, re.sub(r"/api/share/[^/]+", "/api/share/…", path), why)
+            return JSONResponse({"detail": why}, status_code=403 if why != "Not found" else 404)
+        request.scope["prism_borrower"] = who
+        if not rest.startswith("/ollama"):
+            request.scope["path"] = rest
+            request.scope["raw_path"] = rest.encode()
     return await call_next(request)
 
 
@@ -179,10 +196,21 @@ def sse(gen):
 
 # ---------------------------------------------------------------- status & settings
 
+@app.get("/api/ping")
+async def ping():
+    """Is Prism up? (Answers at once: /api/status waits on the engines, which on Windows can take seconds.)"""
+    return {"ok": True}
+
+
 @app.get("/api/status")
 async def status():
+    from . import borrow
     o_up, c_up = await asyncio.gather(procs.ollama_up(), procs.comfy_up())
+    if borrow.wanted("media"):
+        c_up = bool(borrow.STATE["connected"])
     return {
+        "borrow": {"on": borrow.on(), "connected": borrow.STATE["connected"], "host": borrow.host_name() if borrow.on() else "",
+                   "chat": borrow.wanted("chat"), "media": borrow.wanted("media"), "error": borrow.STATE["error"]},
         "ollama": {"up": o_up, "version": await ollama.version() if o_up else None, "error": procs.OLLAMA.last_error, "ours": procs.OLLAMA.started_by_us,
                    "starting": bool(procs.OLLAMA.starting and not procs.OLLAMA.starting.done())},
         "comfy": {"up": c_up, "dir": config.get("comfy_dir"), "error": procs.COMFY.last_error, "ours": procs.COMFY.started_by_us,
@@ -552,10 +580,123 @@ async def remote_qr():
     return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
 
+# ---------------------------------------------------------------- lend this GPU / borrow another (share.py, borrow.py)
+
+@app.get("/api/share/hello")
+async def share_hello():
+    from . import share
+    return share.hello()
+
+
+@app.get("/api/share")
+async def share_status():
+    from . import share
+    st = await remote.status()
+    return {**share.status(), "remote": bool(st.get("enabled")), "remote_url": st.get("url") or "",
+            "code": f"{st['url']}#{share.key()}" if st.get("url") and share.on() else ""}
+
+
+@app.post("/api/share")
+async def share_set(req: Request):
+    from . import share
+    if remote.is_remote(req.headers):
+        raise HTTPException(403, "Turn GPU lending on or off on this computer itself.")
+    b = await req.json()
+    changes = {k: bool(b[k]) for k in ("share_on", "share_chat", "share_media") if k in b}
+    if changes:
+        config.save(changes)
+    if b.get("new_key") or (config.get("share_on") and not share.key()):
+        share.new_key()
+        share.borrowers.clear()
+    return await share_status()
+
+
+@app.api_route("/api/share/{k}/ollama/{path:path}", methods=["GET", "POST", "DELETE", "HEAD"])
+async def share_ollama(k: str, path: str, request: Request):
+    """Another of your computers chatting with this one's models: pass the request to Ollama (the key
+    was checked on the way in)."""
+    from . import share
+    if not (share.on() and config.get("share_chat") and hmac.compare_digest(k, share.key())):
+        raise HTTPException(403, "Not shared")
+    if path in ("api/chat", "api/generate", "api/embed", "api/embeddings") or path == "api/pull":
+        await procs.ensure_ollama()
+    if path in ("api/chat", "api/generate") and config.get("smart_vram") and comfy.models_loaded:
+        await comfy.free(force=True)  # the card goes back to the language model, as for chats here
+        comfy.models_loaded = False
+    client = httpx.AsyncClient(base_url=config.get("ollama_url").rstrip("/"), timeout=httpx.Timeout(None, connect=10))
+    up = client.build_request(request.method, "/" + path, params=request.query_params, content=await request.body(),
+                              headers={"content-type": request.headers.get("content-type", "application/json")})
+    try:
+        r = await client.send(up, stream=True)
+    except httpx.HTTPError as e:
+        await client.aclose()
+        raise HTTPException(502, f"Ollama isn't answering on this computer ({e.__class__.__name__})") from None
+
+    async def body():
+        try:
+            async for chunk in r.aiter_raw():
+                yield chunk
+        finally:
+            await r.aclose()
+            await client.aclose()
+    keep = {h: v for h, v in r.headers.items() if h.lower() in ("content-type",)}
+    return StreamingResponse(body(), status_code=r.status_code, headers=keep)
+
+
+@app.get("/api/borrow")
+async def borrow_status():
+    from . import borrow
+    return borrow.status()
+
+
+@app.post("/api/borrow/find")
+async def borrow_find():
+    from . import borrow
+    try:
+        return {"computers": await borrow.find()}
+    except borrow.BorrowError as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@app.post("/api/borrow/connect")
+async def borrow_connect(req: Request):
+    from . import borrow
+    b = await req.json()
+    try:
+        return await borrow.connect(b.get("code") or b.get("url") or "", b.get("key") or "")
+    except borrow.BorrowError as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@app.post("/api/borrow/disconnect")
+async def borrow_disconnect():
+    from . import borrow
+    return borrow.disconnect()
+
+
+@app.post("/api/borrow")
+async def borrow_set(req: Request):
+    from . import borrow
+    b = await req.json()
+    changes = {k: bool(b[k]) for k in ("borrow_chat", "borrow_media") if k in b}
+    if "borrow_name" in b:
+        changes["borrow_name"] = str(b["borrow_name"] or "")[:64]
+    if changes:
+        config.save(changes)
+    return await borrow.refresh()
+
+
 # ---------------------------------------------------------------- media models
 
 @app.get("/api/media/catalog")
 async def media_catalog(refresh: bool = False):
+    from . import borrow
+    if borrow.wanted("media"):  # another computer's GPU: its models, as it has them
+        if refresh or not borrow.CACHE["catalog"] or time.time() - borrow.STATE["checked"] > 20:
+            await borrow.refresh()
+        items = borrow.CACHE["catalog"] or []
+        return {"templates": [{**e, "borrowed": borrow.host_name()} for e in items], "ready": bool(items),
+                "comfy_dir": None, "borrowed": borrow.host_name(), "error": borrow.STATE["error"]}
     oi = None
     if refresh or not catalog.entries:
         try:
@@ -585,6 +726,13 @@ async def media_catalog(refresh: bool = False):
 async def media_thumb(name: str):
     p = thumbnail_path(name.split(":", 1)[-1])  # your own workflows reuse the official thumbnail
     if not p:
+        from . import borrow
+        if borrow.wanted("media"):  # this computer has no ComfyUI templates: the other computer's picture
+            try:
+                r = await borrow.forward("GET", f"/api/media/thumb/{name}")
+                return Response(r.content, media_type=r.headers.get("content-type", "image/webp"), headers={"Cache-Control": "max-age=86400"})
+            except Exception:
+                pass
         raise HTTPException(404)
     return FileResponse(p, headers={"Cache-Control": "max-age=86400"})
 
@@ -592,6 +740,12 @@ async def media_thumb(name: str):
 @app.post("/api/media/download")
 async def media_download(req: Request):
     body = await req.json()
+    from . import borrow
+    if borrow.wanted("media"):  # the model goes onto the computer that runs it
+        try:
+            return (await borrow.forward("POST", "/api/media/download", json=body)).json()
+        except borrow.BorrowError as e:
+            raise HTTPException(409, str(e)) from None
     tid = body.get("template")
     e = catalog.get(tid)
     if not e:
@@ -700,13 +854,21 @@ async def generate(req: Request):
         v = dict(values)
         if v.get("seed") not in (None, "", -1) and i:
             v["seed"] = int(v["seed"]) + i
-        jobs.append(generator.start(tid, v, images, source="studio").public())
+        jobs.append(generator.start(tid, v, images, source="lent" if req.scope.get("prism_borrower") else "studio").public())
     return {"jobs": jobs}
 
 
 @app.get("/api/generate/jobs")
 async def generate_jobs():
     return {"jobs": generator.list()}
+
+
+@app.get("/api/generate/jobs/{job_id}")
+async def generate_job(job_id: str):
+    job = generator.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "no such job")
+    return job.public(with_preview=job.status == "running")
 
 
 @app.get("/api/generate/events")
@@ -838,6 +1000,14 @@ async def sandbox_file(chat_id: str, name: str):
     if p.parent != base or not p.exists():
         raise HTTPException(404)
     return FileResponse(p)
+
+
+@app.delete("/api/uploads/{aid}")
+async def upload_delete(aid: str):
+    if not re.fullmatch(r"att_[0-9a-f]+", aid):
+        raise HTTPException(400, "not an upload")
+    gone = [p.unlink() or p.name for p in config.UPLOADS_DIR.glob(aid + ".*")]
+    return {"ok": bool(gone)}
 
 
 @app.post("/api/uploads")
@@ -1027,6 +1197,25 @@ async def tts_say(req: Request):
 async def tts_add_voice(name: str = Form(...), transcript: str = Form(""), instruction: str = Form(""),
                         audio: UploadFile | None = File(None), from_gallery: str = Form("")):
     """A cloned voice: an uploaded clip and its words, or a clip already in the gallery."""
+    from . import borrow
+    if borrow.wanted("media"):  # the voice lives on the computer that speaks
+        try:
+            if from_gallery:
+                meta = gallery_get(from_gallery)
+                if not meta or meta.get("kind") != "audio":
+                    raise HTTPException(400, "That gallery item isn't a speech clip.")
+                try:  # a long generated clip: its first passages, cut here
+                    data, words = tts.reference_from_clip((config.GALLERY_DIR / meta["file"]).read_bytes(), meta.get("segments"), meta.get("prompt") or "")
+                except tts.TTSError as e:
+                    raise HTTPException(400, str(e)) from None
+                clip, transcript = ("voice.wav", data), transcript or words
+            elif audio is not None:
+                clip = (audio.filename or "voice.wav", await audio.read())
+            else:
+                raise HTTPException(400, "Add a clip of the voice, or pick one from the gallery.")
+            return await borrow.add_voice(name, transcript, instruction, clip)
+        except borrow.BorrowError as e:
+            raise HTTPException(400, str(e)) from None
     try:
         if from_gallery:
             meta = gallery_get(from_gallery)
@@ -1049,6 +1238,12 @@ async def tts_add_voice(name: str = Form(...), transcript: str = Form(""), instr
 
 @app.delete("/api/tts/voices/{vid}")
 async def tts_delete_voice(vid: str):
+    from . import borrow
+    if borrow.wanted("media"):
+        try:
+            return await borrow.delete_voice(vid)
+        except borrow.BorrowError as e:
+            raise HTTPException(400, str(e)) from None
     return {"ok": tts.delete_voice(vid)}
 
 

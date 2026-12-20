@@ -45,6 +45,9 @@ def key() -> str:
 
 def wanted(kind: str) -> bool:
     """Does the user want this kind of work ("media" or "chat") on the cloud GPU?"""
+    from . import borrow
+    if borrow.wanted(kind):  # borrowing one of your own computers' GPU comes first
+        return False
     return bool(key() and config.get("cloud_on") and config.get("cloud_media" if kind == "media" else "cloud_chat"))
 
 

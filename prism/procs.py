@@ -60,8 +60,10 @@ COMFY = Engine("comfyui")
 
 async def _up(url: str) -> bool:
     try:
-        async with httpx.AsyncClient(timeout=2) as c:
+        async with httpx.AsyncClient(timeout=2 if "/api/share/" not in url else 6) as c:
             r = await c.get(url)
+            if "/api/share/" in url:  # another computer refusing (sharing off, wrong key) isn't up
+                return r.status_code == 200
             return r.status_code < 500
     except Exception:
         return False
@@ -110,7 +112,13 @@ def adopt():
 
 
 async def ensure_ollama(wait: float = 30) -> bool:
-    from . import cloud
+    from . import borrow, cloud
+    if borrow.wanted("chat"):  # another of your computers runs the chat models
+        if await ollama_up():
+            OLLAMA.last_error = ""
+            return True
+        OLLAMA.last_error = borrow.STATE["error"] or f"{borrow.host_name()} isn't answering."
+        return False
     if cloud.wanted("chat"):
         try:
             return await cloud.ensure("chat")
@@ -160,7 +168,10 @@ async def ensure_ollama(wait: float = 30) -> bool:
 
 
 async def ensure_comfy(wait: float = 120) -> bool:
-    from . import cloud
+    from . import borrow, cloud
+    if borrow.wanted("media"):  # jobs go to the other computer, whose Prism runs its own ComfyUI
+        COMFY.last_error = f"Pictures and video run on {borrow.host_name()}."
+        return False
     if cloud.wanted("media"):
         try:
             return await cloud.ensure("media")

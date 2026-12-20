@@ -3,9 +3,10 @@
   The Prism shortcut and Prism.bat run this.
 
   -NoBrowser   just start it
+  -NoDialog    report problems in the console instead of a message box (for scripts)
   -Port <n>    another port (default 8420, or PRISM_PORT)
 #>
-param([switch]$NoBrowser, [int]$Port = 0)
+param([switch]$NoBrowser, [switch]$NoDialog, [int]$Port = 0)
 
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not $Port) { $Port = if ($env:PRISM_PORT) { [int]$env:PRISM_PORT } else { 8420 } }
@@ -14,10 +15,11 @@ $Log = Join-Path $Root "data\logs\prism.log"
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
 
 function Up {
-  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 "$Url/api/status" | Out-Null; return $true } catch { return $false }
+  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "$Url/api/ping" | Out-Null; return $true } catch { return $false }
 }
 
 function Tell($text) {
+  if ($NoDialog) { Write-Host $text; return }
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.MessageBox]::Show($text, "Prism") | Out-Null
 }
@@ -33,7 +35,7 @@ if (-not (Up)) {
   Start-Process -FilePath $Py -ArgumentList @("`"$Root\run.py`"", "--port", "$Port", "--log", "`"$Log`"") `
     -WorkingDirectory $Root -WindowStyle Hidden
   $ok = $false
-  for ($i = 0; $i -lt 120; $i++) {
+  for ($i = 0; $i -lt 180; $i++) {
     Start-Sleep -Milliseconds 500
     if (Up) { $ok = $true; break }
   }
