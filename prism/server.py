@@ -1349,9 +1349,21 @@ async def computer_connect(req: Request):
     body = await req.json()
     kind = body.get("kind") or "desktop"
     try:
-        return {"screen": {**await _screen(kind).connect(), "kind": kind}}
+        screen = {**await _screen(kind).connect(), "kind": kind}
     except ScreenError as e:
         raise HTTPException(409, str(e))
+    _warm_soon()
+    return {"screen": screen}
+
+
+_warming: set = set()
+
+
+def _warm_soon():
+    """Load the model in the background, so the first step of a task doesn't wait for it."""
+    t = asyncio.create_task(_pilot().warm())
+    _warming.add(t)
+    t.add_done_callback(_warming.discard)
 
 
 @app.post("/api/computer/disconnect")
@@ -1371,6 +1383,49 @@ async def computer_task(req: Request):
     if not text:
         raise HTTPException(400, "Say what to do")
     return await _pilot().start(text[:4000], body.get("kind") or "desktop")
+
+
+@app.get("/api/voice")
+async def voice_status():
+    from . import voice
+    return voice.status()
+
+
+@app.post("/api/voice/install")
+async def voice_install():
+    """Set up speech recognition: adds its packages and downloads its model (about 215 MB, once)."""
+    from . import voice
+    return await voice.install()
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(req: Request, hint: str = ""):
+    """A recording (WAV, WebM, MP4...) in the body; what was said comes back."""
+    from . import voice
+    from .computer import speak
+    speak.quiet()  # you're talking: it stops talking
+    audio = await req.body()
+    if not audio:
+        raise HTTPException(400, "No recording")
+    if len(audio) > 20 * 1024 * 1024:
+        raise HTTPException(413, "That recording is too long")
+    try:
+        t0 = time.time()
+        text = await voice.transcribe(audio, hint[:200])
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:  # noqa: BLE001
+        log.warning("speech recognition failed: %s", e)
+        raise HTTPException(422, f"Couldn't read that recording ({e.__class__.__name__}).")
+    return {"text": text, "ms": round((time.time() - t0) * 1000)}
+
+
+@app.post("/api/voice/quiet")
+async def voice_quiet():
+    """Stop speaking (you're about to talk)."""
+    from .computer import speak
+    speak.quiet()
+    return {"ok": True}
 
 
 @app.get("/api/computer/marks")
@@ -1411,6 +1466,9 @@ async def computer_control(action: str, req: Request):
         return {"ok": p.answer(str(body.get("id") or ""), body.get("value"))}
     if action == "clear":
         return {"run": p.clear()}
+    if action == "warm":
+        _warm_soon()
+        return {"ok": True}
     raise HTTPException(404)
 
 

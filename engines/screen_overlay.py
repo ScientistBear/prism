@@ -6,6 +6,9 @@ the top of the screen, the panel you type into, questions for you, the glow on t
 notes, arrows and checklists the model draws. Clicks go through to the windows underneath everywhere except
 the parts the page marks as clickable; the keyboard is only taken while you type into the panel.
 
+Talking to it: when the page asks, it records the microphone with GStreamer, notices when you stop
+talking, and sends the recording to Prism (/api/voice/transcribe); the words go back to the page.
+
 It needs the desktop's own Python with PyGObject, GTK 3, WebKitGTK (4.1) and gtk-layer-shell, so Prism
 starts it with /usr/bin/python3 on the host (as it does engines/screen_portal.py) when you share the screen,
 and stops it when you stop. On KDE it registers Ctrl+Space (a KWin global shortcut) to open the panel.
@@ -16,12 +19,17 @@ and stops it when you stop. On KDE it registers Ctrl+Space (a KWin global shortc
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import math
 import signal
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 
 import cairo
@@ -34,7 +42,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell, WebKit2  # noqa: E402
+gi.require_version("Gst", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gst, Gtk, GtkLayerShell, WebKit2  # noqa: E402
 
 SERVICE = "org.prism.Overlay"
 KWIN_SCRIPT = r"""
@@ -48,14 +57,87 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), "overlay:", *a, flush=True)
 
 
+class Recorder:
+    """The microphone at 16 kHz mono, until you stop talking (or press again)."""
+
+    RATE = 16000
+
+    def __init__(self, source: str, on_level, on_done):
+        self.on_level, self.on_done = on_level, on_done
+        self.pcm = bytearray()
+        self.t0 = time.time()
+        self.floor, self.spoke, self.last_voice, self.finished = 0.0, False, 0.0, False
+        caps = f"audio/x-raw,format=S16LE,rate={self.RATE},channels=1"
+        self.pipe = Gst.parse_launch(f"{source} ! audioconvert ! audioresample ! {caps} ! "
+                                     "level name=lvl interval=100000000 post-messages=true ! appsink name=sink emit-signals=true sync=false")
+        self.pipe.get_by_name("sink").connect("new-sample", self._sample)
+        bus = self.pipe.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message", self._message)
+        self.pipe.set_state(Gst.State.PLAYING)
+
+    def _sample(self, sink):
+        buf = sink.emit("pull-sample").get_buffer()
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if ok:
+            self.pcm += bytes(info.data)
+            buf.unmap(info)
+        return Gst.FlowReturn.OK
+
+    def _message(self, _bus, msg):
+        if self.finished:
+            return
+        if msg.type == Gst.MessageType.ELEMENT and msg.get_structure().get_name() == "level":
+            st = msg.get_structure()
+            rms_db = st.get_value("rms")[0]
+            v = 10 ** (rms_db / 20) if rms_db > -120 else 0.0
+            now = st.get_value("stream-time") / 1e9  # the sound's own clock (a test file runs faster than real time)
+            if now < 0.35:
+                self.floor = min(max(self.floor, v), 0.015)  # the room's own noise (you may already be talking: capped)
+            thresh = max(0.012, self.floor * 2.5)
+            if v > thresh:
+                self.spoke, self.last_voice = True, now
+            self.on_level(min(1.0, v * 4))
+            if (self.spoke and now - self.last_voice > 1.1) or (not self.spoke and now > 7) or now > 30:
+                self.stop()
+        elif msg.type == Gst.MessageType.EOS:
+            self.stop()
+        elif msg.type == Gst.MessageType.ERROR:
+            err, _ = msg.parse_error()
+            log("microphone:", err.message)
+            self.stop(error=f"The microphone didn't work ({err.message})")
+
+    def stop(self, cancel=False, error=""):
+        if self.finished:
+            return
+        self.finished = True
+        self.pipe.set_state(Gst.State.NULL)
+        self.pipe.get_bus().remove_signal_watch()
+        if cancel:
+            self.on_done(None, "")
+            return
+        if error or not self.spoke:
+            self.on_done(None, error)
+            return
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(self.RATE)
+            w.writeframes(bytes(self.pcm))
+        self.on_done(out.getvalue(), "")
+
+
 class Bar(dbus.service.Object):
-    def __init__(self, bus, url: str, shortcut: str):
+    def __init__(self, bus, url: str, shortcut: str, mic: str = ""):
         super().__init__(dbus.service.BusName(SERVICE, bus), "/")
         self.bus = bus
         self.url = url
         self.base = url.split("/static/")[0]
         self.keyboard = False
         self.misses = 0
+        self.mic = mic or "pulsesrc"
+        self.rec: Recorder | None = None
         self.n_rects = -1
 
         self.win = Gtk.Window(title="Prism Computer bar")
@@ -140,6 +222,49 @@ class Bar(dbus.service.Object):
                 Gio.AppInfo.launch_default_for_uri(url, None)
         elif t == "lost":
             self.misses = max(self.misses, 1)
+        elif t == "listen":
+            self.listen(bool(msg.get("on")), bool(msg.get("cancel")))
+
+    # ---------------------------------------------------------------- talking to it
+
+    def js(self, code: str):
+        self.view.evaluate_javascript(code, -1, None, None, None, None, None)
+
+    def listen(self, on: bool, cancel: bool = False):
+        if on and not self.rec:
+            try:
+                self.rec = Recorder(self.mic, lambda v: self.js(f"window.prismLevel && window.prismLevel({v:.3f})"), self._heard)
+                log("listening")
+            except GLib.Error as e:
+                log("no microphone:", e.message)
+                self.js(f"window.prismHeard('', {json.dumps('No microphone: ' + e.message)})")
+        elif not on and self.rec:
+            self.rec.stop(cancel=cancel)
+
+    def _heard(self, wav: bytes | None, error: str):
+        self.rec = None
+        if not wav:
+            self.js(f"window.prismHeard('', {json.dumps(error)})" if error else "window.prismListening('idle')")
+            return
+        self.js("window.prismListening('hearing')")
+
+        def send():
+            text, err = "", ""
+            try:
+                req = urllib.request.Request(self.base + "/api/voice/transcribe", data=wav, method="POST",
+                                             headers={"Content-Type": "audio/wav"})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    text = json.loads(r.read()).get("text", "")
+            except urllib.error.HTTPError as e:
+                try:
+                    err = json.loads(e.read()).get("detail") or str(e)
+                except ValueError:
+                    err = str(e)
+            except Exception as e:  # noqa: BLE001
+                err = f"Prism didn't answer ({e.__class__.__name__})"
+            log("heard:", repr(text[:80]), err)
+            GLib.idle_add(lambda: (self.js(f"window.prismHeard({json.dumps(text)}, {json.dumps(err)})"), False)[1])
+        threading.Thread(target=send, daemon=True).start()
 
     def _policy(self, _view, decision, kind):
         # the page never leaves itself: links (if any) open in the browser instead
@@ -224,6 +349,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--url", required=True)
     ap.add_argument("--shortcut", default="Ctrl+Space")
+    ap.add_argument("--mic", default="", help="a GStreamer source for the microphone (default pulsesrc); for tests, "
+                                              "e.g. 'filesrc location=x.wav ! wavparse'")
     a = ap.parse_args()
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
@@ -234,7 +361,8 @@ def main():
         except dbus.DBusException:
             pass
     Gtk.init(sys.argv[:1])
-    bar = Bar(bus, a.url, a.shortcut)
+    Gst.init(None)
+    bar = Bar(bus, a.url, a.shortcut, a.mic)
     try:
         gi.require_version("GLibUnix", "2.0")
         from gi.repository import GLibUnix

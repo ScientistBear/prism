@@ -1354,6 +1354,12 @@ a.rail-meter:hover { background: var(--tint); }
   background: var(--field); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; }
 .cu-instr:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .cu-side-acts { display: flex; gap: 10px; flex: none; }
+.mic-btn { flex: none; width: 40px; height: 40px; border-radius: 14px; border: 0; display: grid; place-items: center; cursor: pointer; color: var(--text-2);
+  background: var(--tint); position: relative; transition: background .2s, color .2s, transform .3s var(--spring); }
+.mic-btn:hover:not(:disabled) { color: var(--text); background: var(--tint-2); }
+.mic-btn:disabled { opacity: .45; cursor: default; }
+.mic-btn.on { color: #fff; background: var(--danger); box-shadow: 0 0 0 calc(3px + var(--lvl, 0) * 10px) color-mix(in srgb, var(--danger) 28%, transparent); transition: box-shadow .08s; }
+.mic-btn.busy { opacity: 1; }
 
 /* the orb (also drawn by the Computer bar, web/overlay.html) */
 .cu-orb { position: relative; display: inline-block; flex: none; width: 44px; height: 44px; filter: drop-shadow(0 5px 12px rgba(30, 110, 230, .38)); }

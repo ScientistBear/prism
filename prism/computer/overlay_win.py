@@ -11,6 +11,10 @@ screen and stops it when you stop:
     python -m prism.computer.overlay_win --base http://127.0.0.1:8420
 
 It follows Prism's event stream (/api/computer/events) like the web page does, with the standard library only.
+
+Talking to it: Ctrl+Space (or the mic in the panel) records the microphone with Windows' own waveIn API,
+notices when you stop talking and sends the recording to Prism (/api/voice/transcribe), which sends back
+the words; they go in as a task, like typing them.
 """
 
 from __future__ import annotations
@@ -26,7 +30,11 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+import urllib.error
 import urllib.request
+import wave
+import io
+import array
 
 WIN = sys.platform == "win32"
 KEY = "#010203"  # the colour that is see-through
@@ -62,6 +70,133 @@ def hotkey(combo: str) -> tuple[int, int] | None:
     return (mods, vk) if vk else None
 
 
+class Ears:
+    """Where you stop talking, from 16 kHz 16-bit mono sound: the same rule as the Linux bar and the page."""
+
+    RATE = 16000
+
+    def __init__(self):
+        self.pcm = bytearray()
+        self.t, self.floor, self.spoke, self.last_voice = 0.0, 0.0, False, 0.0
+
+    def feed(self, chunk: bytes) -> tuple[float, bool]:
+        """The level (0-1) and whether it's time to stop."""
+        a = array.array("h")
+        a.frombytes(chunk[: len(chunk) // 2 * 2])
+        if sys.byteorder == "big":
+            a.byteswap()
+        if not a:
+            return 0.0, False
+        self.pcm += chunk
+        v = math.sqrt(sum(x * x for x in a) / len(a)) / 32768
+        self.t += len(a) / self.RATE
+        if self.t < 0.35:
+            self.floor = min(max(self.floor, v), 0.015)  # the room's own noise (you may already be talking: capped)
+        if v > max(0.012, self.floor * 2.5):
+            self.spoke, self.last_voice = True, self.t
+        done = (self.spoke and self.t - self.last_voice > 1.1) or (not self.spoke and self.t > 7) or self.t > 30
+        return min(1.0, v * 4), done
+
+    def wav(self) -> bytes:
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(self.RATE)
+            w.writeframes(bytes(self.pcm))
+        return out.getvalue()
+
+
+class Mic:
+    """The microphone, through winmm's waveIn (or a WAV file, for tests), in a thread until Ears says stop."""
+
+    def __init__(self, on_level, on_done, file: str = ""):
+        self.on_level, self.on_done, self.file = on_level, on_done, file
+        self.stopping, self.cancelled = False, False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self, cancel=False):
+        self.cancelled = self.cancelled or cancel
+        self.stopping = True
+
+    def _run(self):
+        ears = Ears()
+        try:
+            if self.file:
+                with wave.open(self.file) as w:
+                    if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+                        raise RuntimeError("the test recording must be 16 kHz mono 16-bit")
+                    while not self.stopping:
+                        chunk = w.readframes(1600) or b"\0" * 3200  # then quiet
+                        level, done = ears.feed(chunk)
+                        self.on_level(level)
+                        if done:
+                            break
+                        time.sleep(0.01)
+            else:
+                self._wavein(ears)
+        except Exception as e:  # noqa: BLE001
+            log("microphone:", e)
+            self.on_done(None, str(e), False)
+            return
+        self.on_done(None if self.cancelled or not ears.spoke else ears.wav(), "", self.cancelled)
+
+    def _wavein(self, ears: Ears):
+        w = ctypes.windll.winmm
+        if not w.waveInGetNumDevs():
+            raise RuntimeError("No microphone found")
+
+        class FMT(ctypes.Structure):
+            _fields_ = [("tag", ctypes.c_ushort), ("ch", ctypes.c_ushort), ("rate", ctypes.c_ulong), ("bps", ctypes.c_ulong),
+                        ("align", ctypes.c_ushort), ("bits", ctypes.c_ushort), ("cb", ctypes.c_ushort)]
+
+        class HDR(ctypes.Structure):
+            _fields_ = [("data", ctypes.c_void_p), ("length", ctypes.c_ulong), ("recorded", ctypes.c_ulong), ("user", ctypes.c_size_t),
+                        ("flags", ctypes.c_ulong), ("loops", ctypes.c_ulong), ("next", ctypes.c_void_p), ("reserved", ctypes.c_size_t)]
+
+        w.waveInOpen.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.POINTER(FMT), ctypes.c_size_t,
+                                 ctypes.c_size_t, ctypes.c_ulong]
+        for f in ("waveInPrepareHeader", "waveInUnprepareHeader", "waveInAddBuffer"):
+            getattr(w, f).argtypes = [ctypes.c_void_p, ctypes.POINTER(HDR), ctypes.c_uint]
+        for f in ("waveInStart", "waveInStop", "waveInReset", "waveInClose"):
+            getattr(w, f).argtypes = [ctypes.c_void_p]
+        fmt = FMT(1, 1, 16000, 32000, 2, 16, 0)
+        h = ctypes.c_void_p()
+        r = w.waveInOpen(ctypes.byref(h), 0xFFFFFFFF, ctypes.byref(fmt), 0, 0, 0)  # WAVE_MAPPER, CALLBACK_NULL
+        if r:
+            raise RuntimeError(f"The microphone didn't open (error {r}). Is it allowed in Windows' privacy settings?")
+        size = 3200  # 100 ms
+        bufs = [ctypes.create_string_buffer(size) for _ in range(4)]
+        hdrs = [HDR(ctypes.cast(b, ctypes.c_void_p), size, 0, 0, 0, 0, None, 0) for b in bufs]
+        hs = ctypes.sizeof(HDR)
+        try:
+            for hd in hdrs:
+                w.waveInPrepareHeader(h, ctypes.byref(hd), hs)
+                w.waveInAddBuffer(h, ctypes.byref(hd), hs)
+            w.waveInStart(h)
+            i = 0
+            while not self.stopping:
+                hd = hdrs[i]
+                if not hd.flags & 1:  # WHDR_DONE
+                    time.sleep(0.015)
+                    continue
+                level, done = ears.feed(ctypes.string_at(hd.data, hd.recorded))
+                self.on_level(level)
+                if done:
+                    break
+                w.waveInUnprepareHeader(h, ctypes.byref(hd), hs)
+                hd.flags, hd.recorded = 0, 0
+                w.waveInPrepareHeader(h, ctypes.byref(hd), hs)
+                w.waveInAddBuffer(h, ctypes.byref(hd), hs)
+                i = (i + 1) % len(hdrs)
+        finally:
+            w.waveInStop(h)
+            w.waveInReset(h)
+            for hd in hdrs:
+                w.waveInUnprepareHeader(h, ctypes.byref(hd), hs)
+            w.waveInClose(h)
+
+
 class Prism:
     def __init__(self, base: str):
         self.base = base.rstrip("/")
@@ -82,7 +217,7 @@ class Prism:
 
 
 class Bar:
-    def __init__(self, base: str, kind: str, shortcut: str, selftest: str = ""):
+    def __init__(self, base: str, kind: str, shortcut: str, selftest: str = "", mic_file: str = "", listen_now: bool = False):
         self.api = Prism(base)
         self.kind = kind
         self.q: queue.Queue = queue.Queue()
@@ -119,6 +254,10 @@ class Bar:
         self.misses = 0
         self.aside_until = 0.0
         self.focused_ask = ""
+        self.voice, self.listen_key, self.mic_file = False, True, mic_file
+        self.mic: Mic | None = None
+        self.listening, self.hearing, self.level = False, False, 0.0
+        self.heard: list[str] = []  # what it heard (the self-test reports it)
 
         # the drawings: the whole main display, see-through, every click goes through it
         self.ink = tk.Toplevel(self.root)
@@ -146,7 +285,8 @@ class Bar:
         self.entry = tk.Entry(self.bar, textvariable=self.entry_var, relief="flat", bd=0, font=self.font(14, False), bg="#262a33",
                               fg="#eef2f8", insertbackground="#eef2f8")
         self.entry.bind("<Return>", lambda e: self.send())
-        self.entry.bind("<Escape>", lambda e: self.close_panel(False))
+        self.entry.bind("<Escape>", lambda e: (self.stop_listening(True), self.close_panel(False)))
+        self.entry.bind("<Key>", lambda e: self.stop_listening(True) if self.listening and e.char else None)  # typing instead
         self.answer_var = tk.StringVar()
         self.answer_entry = tk.Entry(self.bar, textvariable=self.answer_var, relief="flat", bd=0, font=self.font(13.5, False),
                                      bg="#262a33", fg="#eef2f8", insertbackground="#eef2f8")
@@ -164,8 +304,10 @@ class Bar:
         self.render()
         self.root.after(40, self.pump)
         self.root.after(50, self.tick)
+        if listen_now:
+            self.root.after(800, lambda: self.q.put(("toggle", None)))
         if selftest:
-            self.root.after(3500, self.report)
+            self.root.after(5000 if listen_now else 3500, self.report)
 
     def font(self, px: float, bold: bool = True) -> tkfont.Font:
         key = (px, bold)
@@ -202,6 +344,8 @@ class Bar:
             marks = self.api.get(f"/api/computer/marks?kind={self.kind}")
             settings = self.api.get("/api/settings")
             self.speed = settings.get("computer_speed") or "balanced"
+            self.listen_key = settings.get("computer_listen") is not False
+            self.voice = bool(self.api.get("/api/voice").get("ready"))
             p = st.get("pilot") or {}
             self.state, self.task = p.get("state", "idle"), p.get("task") or ""
             self.mine = (p.get("kind") or "desktop") == self.kind
@@ -269,7 +413,18 @@ class Bar:
                     else:
                         self.on_event(ev)
                 elif what == "toggle":
-                    self.close_panel(False) if self.open else self.open_panel()
+                    self.toggle()
+                elif what == "level":
+                    self.level = ev
+                    if self.listening:
+                        self.draw_level()
+                elif what == "recorded":
+                    self.on_recorded(*ev)
+                elif what == "heard":
+                    self.on_heard(*ev)
+                elif what == "voice":
+                    self.voice = ev
+                    self.render()
                 elif what == "quit":
                     self.root.destroy()
                     return
@@ -346,8 +501,97 @@ class Bar:
 
     # ---------------------------------------------------------------- the panel
 
+    def toggle(self):
+        """Ctrl+Space: with speech recognition set up it listens at once; press again when you're done."""
+        if self.listening:
+            return self.stop_listening()
+        if self.open:
+            return self.close_panel(False)
+        self.open_panel()
+        if self.voice and self.listen_key:
+            self.start_listening()
+
+    def check_voice(self):
+        def go():
+            try:
+                self.q.put(("voice", bool(self.api.get("/api/voice").get("ready"))))
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=go, daemon=True).start()
+
+    def start_listening(self):
+        if self.listening or self.hearing or not self.voice:
+            return
+        self.listening, self.level = True, 0.0
+        if self.mine and self.state in ("running", "starting"):
+            self.paused_for_typing = True
+            self.api.send("/api/computer/pause", {"reason": "Paused while you talk."})
+        self.api.send("/api/voice/quiet")
+        self.mic = Mic(lambda v: self.q.put(("level", v)), lambda wav, err, cancelled: self.q.put(("recorded", (wav, err, cancelled))),
+                       self.mic_file)
+        self.render()
+
+    def stop_listening(self, cancel=False):
+        if self.mic:
+            self.mic.stop(cancel)
+        if cancel:  # the end of the recording comes back as "recorded", cancelled
+            self.listening = False
+            self.render()
+
+    def on_recorded(self, wav, err, cancelled):
+        """The recording is in (or not): Prism turns it into words."""
+        self.mic, self.listening = None, False
+        if not wav:
+            if self.paused_for_typing and not self.open:
+                self.api.send("/api/computer/resume")
+                self.paused_for_typing = False
+            if not cancelled:
+                self.flash_text(err or "Didn’t catch that", "bad" if err else "warn", 2.5)
+            self.render()
+            return
+        self.hearing = True
+        self.render()
+
+        def go():
+            text, e2 = "", ""
+            try:
+                req = urllib.request.Request(self.api.base + "/api/voice/transcribe", data=bytes(wav), method="POST",
+                                             headers={"Content-Type": "audio/wav"})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    text = json.loads(r.read()).get("text", "")
+            except urllib.error.HTTPError as ex:
+                try:
+                    e2 = json.loads(ex.read()).get("detail") or str(ex)
+                except ValueError:
+                    e2 = str(ex)
+            except Exception as ex:  # noqa: BLE001
+                e2 = f"Prism didn't answer ({ex.__class__.__name__})"
+            self.q.put(("heard", (text, e2)))
+        threading.Thread(target=go, daemon=True).start()
+
+    def on_heard(self, text, err):
+        """What you said goes in as a task, like typing it."""
+        self.hearing = False
+        text = (text or "").strip()
+        if text:
+            self.heard.append(text)
+            self.close_panel(True)
+            self.say = ""
+            if not (self.mine and self.state != "idle"):
+                self.task = text
+            self.flash_text("You: " + text, "", 2.5)
+            self.api.send("/api/computer/task", {"text": text, "kind": self.kind})
+        else:
+            if self.paused_for_typing and not self.open:
+                self.api.send("/api/computer/resume")
+                self.paused_for_typing = False
+            self.flash_text(err or "Didn’t catch that", "bad" if err else "warn", 2.5)
+        self.render()
+
     def open_panel(self):
         self.open = True
+        self.api.send("/api/computer/warm")  # the model loads while you type
+        self.check_voice()
         self._styles()
         self.render()
         self.bar.focus_force()
@@ -397,6 +641,10 @@ class Bar:
     # ---------------------------------------------------------------- the bar
 
     def pill(self):
+        if self.listening:
+            return "Listening…", "listen", "listen"
+        if self.hearing:
+            return "Got it…", "listen", None
         if self.flash and time.time() < self.flash_until:
             return self.flash[0], self.flash[1], None
         if self.mine:
@@ -418,7 +666,8 @@ class Bar:
         text, cls, btn = self.pill()
         text = text if len(text) < 64 else text[:62] + "…"
         tw = self.f_pill.measure(text)
-        pw = tw + (12 + 8 + (19 + 4 if btn else 4)) * k
+        lvl = 22 * k if btn == "listen" else 0
+        pw = tw + lvl + (12 + 8 + (19 + 4 if btn else 4)) * k
         width = max(pw, 440 * k if self.open else 0, 380 * k if self.asks else 0, 60 * k) + 24 * k
         cx = width / 2
         y = 8 * k
@@ -427,19 +676,23 @@ class Bar:
         c.tag_bind("orb", "<Button-1>", lambda e: self.close_panel(False) if self.open else self.open_panel())
         y += 48 * k
         # the pill
-        bg = {"warn": "#fff4df", "bad": "#ffe4e1"}.get(cls, "#f2f5fa")
+        bg = {"warn": "#fff4df", "bad": "#ffe4e1", "listen": "#e9f3ff"}.get(cls, "#f2f5fa")
         x1 = cx - pw / 2
         self.rrect(c, x1, y, x1 + pw, y + 26 * k, 13 * k, fill=bg, outline="", tags="pill")
-        c.create_text(x1 + 12 * k, y + 13 * k, text=text, anchor="w", font=self.f_pill, fill="#151b26", tags="pill")
+        self.lvl_at = (x1 + 12 * k, y + 13 * k)
+        c.create_text(x1 + 12 * k + lvl, y + 13 * k, text=text, anchor="w", font=self.f_pill, fill="#151b26", tags="pill")
+        if lvl:
+            self.draw_level()
         c.tag_bind("pill", "<Button-1>", lambda e: None if self.open else self.open_panel())
         if btn:
             bx, by = x1 + pw - 13.5 * k, y + 13 * k
             c.create_oval(bx - 9.5 * k, by - 9.5 * k, bx + 9.5 * k, by + 9.5 * k, fill="#10141b", outline="", tags="btn")
-            if btn == "stop":
+            if btn in ("stop", "listen"):
                 c.create_rectangle(bx - 3.5 * k, by - 3.5 * k, bx + 3.5 * k, by + 3.5 * k, fill="#ffffff", outline="", tags="btn")
             else:
                 c.create_polygon(bx - 2.5 * k, by - 4.5 * k, bx - 2.5 * k, by + 4.5 * k, bx + 4.5 * k, by, fill="#ffffff", outline="", tags="btn")
-            c.tag_bind("btn", "<Button-1>", lambda e: self.api.send("/api/computer/resume" if btn == "play" else "/api/computer/stop"))
+            c.tag_bind("btn", "<Button-1>", lambda e: self.stop_listening() if btn == "listen" else
+                       self.api.send("/api/computer/resume" if btn == "play" else "/api/computer/stop"))
         y += 32 * k
         if self.open:
             y = self.draw_panel(cx, y)
@@ -448,6 +701,14 @@ class Bar:
         self.bar_rect = (int(self.W / 2 - width / 2), 0, int(width), int(y + 4 * k))
         self.bar.geometry(f"{int(width)}x{int(y + 4 * k)}+{self.bar_rect[0]}+0")
         c.configure(width=int(width), height=int(y + 4 * k))
+
+    def draw_level(self):
+        c, k = self.bc, self.k
+        c.delete("lvl")
+        x, y = self.lvl_at
+        for i in range(4):
+            h = 4 * k + min(10 * k, self.level * 40 * k * (1 + ((i * 7) % 3) / 3))
+            c.create_rectangle(x + i * 5 * k, y - h / 2, x + i * 5 * k + 3 * k, y + h / 2, fill="#2f8cff", outline="", tags="lvl")
 
     def draw_orb(self):
         c, k = self.bc, self.k
@@ -475,8 +736,17 @@ class Bar:
         h = 104 * k
         self.rrect(c, x1, y, x1 + w, y + h, 18 * k, fill="#14171e", outline="")
         self.rrect(c, x1 + 10 * k, y + 10 * k, x1 + w - 10 * k, y + 52 * k, 13 * k, fill="#262a33", outline="")
-        self.entry.place(x=x1 + 22 * k, y=y + 17 * k, width=w - 90 * k, height=28 * k)
+        self.entry.place(x=x1 + 22 * k, y=y + 17 * k, width=w - 126 * k, height=28 * k)
         sx, sy = x1 + w - 32 * k, y + 31 * k
+        mx = sx - 36 * k
+        on = self.listening
+        c.create_oval(mx - 16 * k, sy - 16 * k, mx + 16 * k, sy + 16 * k, fill="#e5484d" if on else "#323743", outline="", tags="mic")
+        ink = "#ffffff" if (self.voice or on) else "#6c7380"
+        self.rrect(c, mx - 4 * k, sy - 9 * k, mx + 4 * k, sy + 3 * k, 4 * k, fill=ink, outline="", tags="mic")
+        c.create_arc(mx - 7 * k, sy - 6 * k, mx + 7 * k, sy + 7 * k, start=180, extent=180, style="arc", outline=ink, width=1.8 * k, tags="mic")
+        c.create_line(mx, sy + 7 * k, mx, sy + 10 * k, fill=ink, width=1.8 * k, tags="mic")
+        c.tag_bind("mic", "<Button-1>", lambda e: self.stop_listening() if self.listening else (
+            self.start_listening() if self.voice else self.flash_text("Set up speech recognition in Prism’s Computer page first", "warn", 4)))
         c.create_oval(sx - 16 * k, sy - 16 * k, sx + 16 * k, sy + 16 * k, fill="#2f8cff", outline="", tags="send")
         c.create_line(sx, sy + 7 * k, sx, sy - 7 * k, fill="#ffffff", width=2.4 * k, tags="send")
         c.create_line(sx - 6 * k, sy - 1 * k, sx, sy - 7 * k, sx + 6 * k, sy - 1 * k, fill="#ffffff", width=2.4 * k, tags="send")
@@ -671,7 +941,7 @@ class Bar:
 
     def report(self):
         out = {"marks": len(self.marks), "items": len(self.cv.find_withtag("mark")), "bar": list(getattr(self, "bar_rect", ())),
-               "size": [self.W, self.H], "state": self.state, "mine": self.mine}
+               "size": [self.W, self.H], "state": self.state, "mine": self.mine, "heard": self.heard, "voice": self.voice}
         if WIN:
             from ctypes import wintypes
             u = ctypes.windll.user32
@@ -700,8 +970,10 @@ def main():
     ap.add_argument("--kind", default="desktop")
     ap.add_argument("--shortcut", default="Ctrl+Space")
     ap.add_argument("--selftest", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--mic-file", default="", help=argparse.SUPPRESS)  # a 16 kHz WAV instead of the microphone (tests)
+    ap.add_argument("--listen-now", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
-    bar = Bar(a.base, a.kind, a.shortcut, a.selftest)
+    bar = Bar(a.base, a.kind, a.shortcut, a.selftest, a.mic_file, a.listen_now)
     log("showing over", f"{bar.W}x{bar.H}")
     bar.root.mainloop()
 

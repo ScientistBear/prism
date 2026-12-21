@@ -63,6 +63,11 @@
   .pill .btn.play i { width: 0; height: 0; border-radius: 0; background: none; border-left: 7px solid #fff; border-top: 4.5px solid transparent;
                       border-bottom: 4.5px solid transparent; margin-left: 2px; }
   .pill.warn { background: #fff4df; }
+  .pill.listen { background: #e9f3ff; }
+  .pill .lvl { display: inline-flex; gap: 2px; align-items: center; height: 14px; margin-right: 2px; }
+  .pill .lvl i { width: 3px; border-radius: 2px; background: #2f8cff; height: 4px; transition: height .08s; }
+  .round.mic.on { background: #e5484d; animation: breathe 1.2s ease-in-out infinite; }
+  .round.mic.busy { background: rgba(255, 255, 255, .25); }
   .pill.bad { background: #ffe4e1; }
 
   /* ------------------------------------------------ the panel: type to it, settings */
@@ -153,7 +158,7 @@
   <div class="panel hit" id="panel">
     <div class="composer">
       <textarea id="ta" rows="1" placeholder="Ask Prism to do something…"></textarea>
-      <button class="round" id="mic" title="Voice needs a speech model (see Prism's Computer settings)" disabled>
+      <button class="round mic" id="mic" title="Talk to it (Ctrl+Space)" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="round go" id="send" title="Send (Enter)" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
@@ -188,10 +193,13 @@
   const GLIDE = { deliberate: 1.0, slow: 1.0, balanced: 0.5, normal: 0.5, fast: 0.2, instant: 0 };
 
   const S = { state: 'idle', task: '', mine: false, say: '', flash: null, flashUntil: 0, pauseReason: '', speed: 'balanced',
-              open: false, pausedForTyping: false, asks: new Map(), marks: new Map(), halo: null, lastAt: null, holes: 0 };
+              open: false, pausedForTyping: false, asks: new Map(), marks: new Map(), halo: null, lastAt: null, holes: 0,
+              voice: false, listenKey: true, listening: false, hearing: false, level: 0 };
 
   // ------------------------------------------------ the pill and orb
   function pillText() {
+    if (S.listening) return { t: 'Listening…', cls: 'listen', btn: 'stop-listen', lvl: true };
+    if (S.hearing) return { t: 'Got it…', cls: 'listen' };
     if (S.flash && Date.now() < S.flashUntil) return S.flash;
     if (!S.mine) return null;
     if (S.state === 'asking') return { t: 'Waiting for you', cls: 'warn', btn: 'stop' };
@@ -210,8 +218,18 @@
     const t = document.createElement('span');
     t.className = 'txt'; t.textContent = p.t;
     if (p.key && !S.open) { const k = document.createElement('span'); k.className = 'key'; k.textContent = ' · ' + p.key; t.appendChild(k); }
+    if (p.lvl) {
+      const l = document.createElement('span'); l.className = 'lvl'; l.id = 'lvl';
+      for (let i = 0; i < 4; i++) l.appendChild(document.createElement('i'));
+      pill.appendChild(l);
+    }
     pill.appendChild(t);
-    if (p.btn) {
+    if (p.btn === 'stop-listen') {
+      const b = document.createElement('button');
+      b.className = 'btn'; b.title = 'Done talking'; b.innerHTML = '<i></i>';
+      b.onclick = (e) => { e.stopPropagation(); stopListening(); };
+      pill.appendChild(b);
+    } else if (p.btn) {
       const b = document.createElement('button');
       b.className = 'btn ' + (p.btn === 'play' ? 'play' : '');
       b.title = p.btn === 'play' ? 'Carry on' : 'Stop';
@@ -223,6 +241,12 @@
     for (const b of $('speed').children) b.classList.toggle('on', (b.dataset.v === S.speed) || (S.speed === 'normal' && b.dataset.v === 'balanced')
                                                                 || (S.speed === 'slow' && b.dataset.v === 'deliberate'));
     $('ta').placeholder = busy ? 'Tell it something while it works…' : 'Ask Prism to do something…';
+    $('hint').textContent = S.listening ? 'Talk now · it sends when you stop · Esc to cancel'
+      : S.voice ? 'Ctrl+Space or the mic to talk · Enter to send · Esc to close' : 'Enter to send · Esc to close · move your mouse to take over';
+    const mic = $('mic');
+    mic.disabled = !S.voice || S.hearing;
+    mic.className = 'round mic' + (S.listening ? ' on' : S.hearing ? ' busy' : '');
+    mic.title = S.voice ? (S.listening ? 'Done talking' : 'Talk to it (Ctrl+Space)') : 'Set up speech recognition in Prism’s Computer settings to talk to it';
     renderCards();
     regionsSoon();
   }
@@ -271,6 +295,8 @@
   function openPanel() {
     if (!SHELL) return;
     S.open = true; render();
+    api('/api/computer/warm').catch(() => {});  // the model loads while you type
+    checkVoice();
     toShell({ type: 'keyboard', on: true });
     setTimeout(() => $('ta').focus(), 30);
     if (S.mine && (S.state === 'running' || S.state === 'starting')) {  // what you type goes first: it waits while you type
@@ -285,6 +311,51 @@
     S.pausedForTyping = false;
   }
   function resume() { S.pausedForTyping = false; api('/api/computer/resume').catch(() => {}); }
+
+  // ---- talking to it: the shell records (and finds where you stop), Prism turns it into text
+  function startListening() {
+    if (!SHELL || !S.voice || S.listening || S.hearing) return;
+    S.listening = true; S.level = 0;
+    if (S.mine && (S.state === 'running' || S.state === 'starting')) {  // it waits while you talk
+      S.pausedForTyping = true;
+      api('/api/computer/pause', { reason: 'Paused while you talk.' }).catch(() => {});
+    }
+    api('/api/voice/quiet').catch(() => {});
+    toShell({ type: 'listen', on: true });
+    render();
+  }
+  function stopListening(cancel) {
+    if (!S.listening) return;
+    toShell({ type: 'listen', on: false, cancel: !!cancel });
+    if (cancel) { S.listening = false; if (S.pausedForTyping) resume(); render(); }
+  }
+  window.prismLevel = (v) => {  // 0..1, a few times a second
+    S.level = v;
+    const l = document.getElementById('lvl');
+    if (l) [...l.children].forEach((b, i) => { b.style.height = `${4 + Math.min(10, v * 40 * (1 + ((i * 7) % 3) / 3))}px`; });
+  };
+  window.prismListening = (state) => { S.listening = state === 'listening'; S.hearing = state === 'hearing'; render(); };
+  window.prismHeard = (text, error) => {
+    S.listening = false; S.hearing = false;
+    text = (text || '').trim();
+    if (text) {
+      closePanel(true);
+      S.say = ''; if (!(S.mine && S.state !== 'idle')) S.task = text;
+      flash('You: ' + text, '', 2500);
+      api('/api/computer/task', { text, kind: KIND }).catch(() => flash('Couldn’t reach Prism', 'bad'));
+    } else {
+      if (S.pausedForTyping && !S.open) resume();
+      flash(error || 'Didn’t catch that', error ? 'bad' : 'warn', 2500);
+    }
+    render();
+  };
+  async function checkVoice() {
+    try {
+      const [v, st] = await Promise.all([api('/api/voice', undefined), api('/api/settings', undefined)]);
+      S.voice = !!v.ready; S.listenKey = st.computer_listen !== false;
+    } catch { S.voice = false; }
+    render();
+  }
   function send() {
     const text = $('ta').value.trim();
     if (!text) return;
@@ -297,8 +368,9 @@
   $('ta').addEventListener('input', grow);
   $('ta').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
-    if (e.key === 'Escape') { e.preventDefault(); closePanel(false); }
+    if (e.key === 'Escape') { e.preventDefault(); if (S.listening) stopListening(true); closePanel(false); }
   });
+  $('ta').addEventListener('input', () => { if (S.listening) stopListening(true); });  // typing instead
   $('send').onclick = send;
   $('orb').onclick = () => (S.open ? closePanel(false) : openPanel());
   $('pill').onclick = () => { if (!S.open) openPanel(); };
@@ -310,8 +382,15 @@
   };
   $('clearmarks').onclick = () => api('/api/computer/marks/clear', { kind: KIND }).catch(() => {});
   $('openprism').onclick = () => { toShell({ type: 'open', url: location.origin + '/#/computer' }); closePanel(false); };
-  window.prismToggle = () => (S.open ? closePanel(false) : openPanel());  // the shell's Ctrl+Space
-  window.prismClose = () => { if (S.open) closePanel(false); };
+  // the shell's Ctrl+Space: with speech recognition set up it listens straight away (press again when you're done)
+  window.prismToggle = () => {
+    if (S.listening) return stopListening();
+    if (S.open) return closePanel(false);
+    openPanel();
+    if (S.voice && S.listenKey) startListening();
+  };
+  $('mic').onclick = () => (S.listening ? stopListening() : startListening());
+  window.prismClose = () => { if (S.listening) stopListening(true); if (S.open) closePanel(false); };
 
   // ------------------------------------------------ the AI's pointer
   const px = (at) => [at[0] / 1000 * innerWidth, at[1] / 1000 * innerHeight];
@@ -544,6 +623,7 @@
       (marks.marks || []).forEach(addMark);
     } catch (e) { /* Prism is starting: the stream will catch up */ }
     follow();
+    if (SHELL) checkVoice();
     render();
     requestAnimationFrame(() => $('bar').classList.remove('away'));
   }

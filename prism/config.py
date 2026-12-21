@@ -105,6 +105,10 @@ DEFAULTS: dict = {
     "computer_model": "",          # a model that can see pictures; empty = the chat model if it can, else the first that can
     "computer_speed": "balanced",  # deliberate | balanced | fast (| instant): how the pointer glides and how fast it types
     "computer_instructions": "",   # your standing instructions for it (how you like things done)
+    "computer_model_speed": "default",  # default | fastest (with no model picked: the smallest one that can see)
+    "computer_num_ctx": 16384,     # context for a task (unless the model is already loaded with another size)
+    "computer_voice": "off",       # off | system: it says what it's doing out loud
+    "computer_listen": True,       # Ctrl+Space (or the mic) listens when speech recognition is set up
     "computer_bar": True,          # show the Computer bar (orb, status, notes and drawings) on the screen it uses
     "computer_shortcut": "Ctrl+Space",  # opens the bar's panel (KDE and Windows)
     "computer_confirm": "risky",   # risky (sending, buying, deleting for good) | every (each action) | never

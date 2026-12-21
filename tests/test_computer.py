@@ -317,6 +317,23 @@ def test_it_draws_on_the_screen_and_ticks_off_its_plan(world, monkeypatch):
     assert asyncio.run(clear_all()) == 2 and not p.marks["desktop"]
 
 
+def test_it_says_what_its_doing_out_loud(world, monkeypatch):
+    from prism.computer import speak
+    said = []
+    monkeypatch.setattr(speak, "_speak", said.append)
+    monkeypatch.setattr(speak, "spoken", [])
+    monkeypatch.setattr(speak, "_last", ("", 0.0))
+    speak.on_event({"type": "end", "outcome": "done", "summary": "Done it."})
+    assert said == []  # the voice is off unless you turn it on
+    monkeypatch.setitem(config.OVERRIDES, "computer_voice", "system")
+    world["replies"] = [_reply("Opening **Notes** to write it down.", [("open_app", {"name": "notes"})]),
+                        _reply("", [("done", {"summary": "Wrote 2 × 3 = 6 in Notes."})])]
+    _go(world)
+    assert said == ["Opening Notes to write it down.", "Done. Wrote 2 times 3 equals 6 in Notes."], said
+    assert speak.tidy("See https://example.com/a/b?c=1 now") == "See example.com now"
+    assert speak.tidy("One. Two. " + "word " * 80).endswith("Two.")
+
+
 def test_old_speed_names_still_work(world, monkeypatch):
     assert pilot_mod.SPEEDS["slow"] == pilot_mod.SPEEDS["deliberate"] and pilot_mod.SPEEDS["normal"] == pilot_mod.SPEEDS["balanced"]
 
@@ -510,13 +527,20 @@ def _fake_prism():
                 return
             self._json({"/api/computer": {"pilot": {"state": "idle", "kind": "desktop", "run": "r1", "events": 0}},
                         "/api/computer/marks": {"marks": []}, "/api/settings": {"computer_speed": "balanced"},
-                        "/api/ping": {"ok": True}}.get(path, {}))
+                        "/api/voice": {"ready": True}, "/api/ping": {"ok": True}}.get(path, {}))
 
         def do_POST(self):
+            path = self.path.split("?")[0]
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.server.posts.append((path, body))
+            if path == "/api/voice/transcribe":  # a WAV with sound in it: "you said" this
+                self._json({"text": "open the calculator" if body[:4] == b"RIFF" and len(body) > 16000 else ""})
+                return
             self._json({"ok": True})
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     srv.stopping = False
+    srv.posts = []
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
@@ -555,3 +579,90 @@ def test_windows_bar_draws_over_the_screen_and_lets_clicks_through(tmp_path):
     top = img.crop((bx, by, bx + bw, by + bh)).getcolors(100000)
     light = sum(n for n, (r, g, b) in top if r > 230 and g > 235 and b > 240)
     assert light > 300, f"no pill at the top: {sorted(top, reverse=True)[:5]}"
+
+
+def _speech_wav(path, talk=1.5, before=0.3, after=1.6):
+    """Something like speech for the listening tests: a wobbling tone between quiet, 16 kHz mono."""
+    import math
+    import wave
+    rate = 16000
+    n = int((before + talk + after) * rate)
+    frames = bytearray()
+    for i in range(n):
+        t = i / rate
+        on = before <= t < before + talk
+        v = 0.3 * math.sin(2 * math.pi * (180 + 40 * math.sin(t * 9)) * t) * (0.6 + 0.4 * math.sin(t * 17)) if on else 0.0005 * math.sin(i)
+        frames += int(v * 32767).to_bytes(2, "little", signed=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return path
+
+
+def test_the_bars_notice_when_you_stop_talking(tmp_path):
+    """The rule both bars (and the page) use: send a second after you stop; give up if you never start."""
+    import wave
+    from prism.computer.overlay_win import Ears
+
+    def run(path):
+        ears = Ears()
+        with wave.open(str(path)) as w:
+            while True:
+                chunk = w.readframes(1600) or b"\0" * 3200
+                _, done = ears.feed(chunk)
+                if done:
+                    return ears
+    ears = run(_speech_wav(tmp_path / "talk.wav", talk=1.5, before=0.3))
+    assert ears.spoke and 2.7 <= ears.t <= 3.2, ears.t  # stopped talking at 1.8 s: sent about 1.1 s later
+    with wave.open(__import__("io").BytesIO(ears.wav())) as w:
+        assert w.getframerate() == 16000 and w.getnframes() > 16000 * 2
+    ears = run(_speech_wav(tmp_path / "quiet.wav", talk=0, before=0, after=0.1))
+    assert not ears.spoke and 6.9 <= ears.t <= 7.3, ears.t  # nothing said: gives up after 7 s
+    ears = run(_speech_wav(tmp_path / "now.wav", talk=2, before=0))  # talking from the very start
+    assert ears.spoke and ears.t < 3.5, ears.t
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only (elsewhere its drawings window isn't see-through)")
+def test_the_windows_bar_listens_and_sends_what_you_said(tmp_path):
+    import json
+    srv = _fake_prism()
+    out = tmp_path / "bar.json"
+    try:
+        r = subprocess.run([sys.executable, "-m", "prism.computer.overlay_win", "--base", f"http://127.0.0.1:{srv.server_port}",
+                            "--shortcut", "", "--selftest", str(out), "--listen-now", "--mic-file", str(_speech_wav(tmp_path / "s.wav"))],
+                           cwd=ROOT, capture_output=True, text=True, timeout=60)
+    finally:
+        srv.stopping = True
+        srv.shutdown()
+    assert out.exists(), r.stdout + r.stderr
+    got = json.loads(out.read_text(encoding="utf-8"))
+    assert got["voice"] and got["heard"] == ["open the calculator"], (got, r.stdout + r.stderr)
+    posts = dict((p, b) for p, b in srv.posts)
+    assert posts["/api/voice/transcribe"][:4] == b"RIFF"
+    assert json.loads(posts["/api/computer/task"]) == {"text": "open the calculator", "kind": "desktop"}
+
+
+def test_talking_needs_setting_up_first(tmp_path, monkeypatch):
+    """Until its model is downloaded Prism says so, rather than failing on a recording."""
+    from fastapi.testclient import TestClient
+    from prism import voice
+    from prism.server import app
+    monkeypatch.setitem(config.OVERRIDES, "voice_model_dir", str(tmp_path / "none"))
+    c = TestClient(app, base_url="http://127.0.0.1:8420")
+    st = c.get("/api/voice").json()
+    assert st["ready"] is False and st["size_mb"] > 100
+    r = c.post("/api/voice/transcribe", content=_speech_wav(tmp_path / "s.wav").read_bytes(), headers={"content-type": "audio/wav"})
+    assert r.status_code == 409 and "set up" in r.json()["detail"]
+    assert c.post("/api/voice/transcribe", content=b"").status_code == 400
+    # what the bars send is read without any extra packages: 16-bit WAV, any rate, to 16 kHz
+    import wave
+    p = tmp_path / "44k.wav"
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(44100)
+        w.writeframes(b"\x00\x10" * 2 * 44100)
+    x = voice._samples(p.read_bytes())
+    assert abs(len(x) - 16000) < 5 and 0.12 < float(x.max()) < 0.13

@@ -21,12 +21,13 @@ import time
 import uuid
 
 from .. import config, ollama, system
-from . import Screen, ScreenError, distance, get, parse_keys, resize_jpeg
+from . import Screen, ScreenError, distance, get, parse_keys, resize_jpeg, speak
 
 log = logging.getLogger("prism.computer")
 
 # action speed: pointer glide (seconds for a long move) and typing speed (letters a second; 0 = at once)
-SPEEDS = {"deliberate": (1.0, 14), "balanced": (0.5, 40), "fast": (0.2, 0), "instant": (0.0, 0)}
+# and how long the screen gets to catch up before the next look
+SPEEDS = {"deliberate": (1.0, 14, 0.5), "balanced": (0.5, 40, 0.25), "fast": (0.2, 0, 0.12), "instant": (0.0, 0, 0.1)}
 SPEEDS.update(slow=SPEEDS["deliberate"], normal=SPEEDS["balanced"])  # the names it had before
 MARK_KINDS = ("circle", "arrow", "box", "underline", "highlight", "line", "cross", "check", "dot")
 COLORS = ("white", "red", "yellow", "green", "blue", "orange", "purple", "pink", "black", "gray")
@@ -45,7 +46,11 @@ Coordinates are from 0 to 1000 on both axes: (0, 0) is the top-left corner of th
 
 How to work:
 - Start each turn with a few plain words for the user saying what you're doing ("Opening Notes."), at most one short sentence. It shows on their screen.
-- Be quick. When you can tell what will happen, do several actions in one turn instead of one per turn: click a text box, type and press Enter; click the 2, the 7, × and = on a calculator. After an action that changes the screen in a way you can't predict (opening an app, a menu, a page, a dialog), stop and look at the next screenshot before going on.
+- Be quick: each turn costs the user seconds, so do as much as you safely can in every turn. One reply can hold several tool calls; they run in order. When everything you need is on the screen and nothing in between changes it in a way you can't predict, do it all in one reply:
+  - a calculator sum: click_sequence with every key (2, 7, ×, 1, 4, =) in one call;
+  - a form: click the box, type_text, then the next box and type_text, and so on;
+  - a search: click the search box, type_text with enter=true.
+  Stop and look only after something you can't predict: an app or page opening, a menu or dialog appearing.
 - Use the keyboard when it's quicker (ctrl+l for a browser's address bar, ctrl+s to save, alt+tab to switch). {open_hint}
 - If something didn't work, look again and try another way. Don't repeat the same failing action more than twice.
 - When the task is finished, check the screen shows it, then call done with a one-sentence summary. If you can't do it, call done and say what stopped you.
@@ -81,6 +86,12 @@ TOOLS = [
      {"x": X, "y": Y, "target": _p("what you're clicking, e.g. 'Save button'", "string"),
       "button": _p("left (default), right or middle", "string", enum=["left", "right", "middle"]),
       "clicks": _p("1 (default) or 2 for a double-click", "integer")}, ["x", "y", "target"]),
+    ("click_sequence", "Click several things you can see now, one after another, in one go: the keys of a sum on a calculator, "
+     "digits on a keypad, boxes to tick. Don't use it if a click changes the screen before the next one.",
+     {"points": {"type": "array", "description": "the clicks, in order",
+                 "items": {"type": "object", "properties": {"target": _p("what this click is on, e.g. '7 key'", "string"), "x": X, "y": Y},
+                           "required": ["target", "x", "y"]}}},
+     ["points"]),
     ("type_text", "Type text at the text cursor (click the box first). Set enter=true to press Enter afterwards.",
      {"text": _p("the text to type", "string"), "enter": _p("press Enter after typing", "boolean")}, ["text"]),
     ("press_keys", "Press a key or a shortcut, e.g. 'enter', 'esc', 'ctrl+s', 'alt+tab', 'ctrl+shift+t', 'super'.",
@@ -214,6 +225,7 @@ class Pilot:
         self.janitor: asyncio.Task | None = None
         self.marks: dict[str, dict[str, dict]] = {"desktop": {}, "practice": {}}  # what it drew, by screen
         self.mark_n = 0
+        self.warming = False
 
     # ---------------------------------------------------------------- outside controls
 
@@ -224,6 +236,7 @@ class Pilot:
 
     def emit(self, ev: dict):
         self.log.emit(ev)
+        speak.on_event(ev)
 
     def _set(self, state: str, **extra):
         self.state = state
@@ -348,13 +361,46 @@ class Pilot:
     async def _pick_model(self, s: dict) -> tuple[str, dict]:
         models = await ollama.list_models()
         names = [m["name"] for m in models]
-        for cand in [s.get("computer_model"), s.get("default_model"), *names]:
+        order = [s.get("computer_model"), s.get("default_model"), *names]
+        if not s.get("computer_model") and s.get("computer_model_speed") == "fastest":
+            # Fastest: the smallest model that can see (smaller runs faster, and more of it fits on the card)
+            order = [m["name"] for m in sorted(models, key=lambda m: m.get("size") or 1e15)]
+        for cand in order:
             if cand and cand in names:
                 info = await ollama.show(cand)
                 if info.get("vision"):
                     return cand, info
         raise RuntimeError("No installed language model can see pictures. Download one that can (for example Qwen 3.6) "
                            "from Models, or pick one in this page's settings.")
+
+    async def _context(self, model: str, s: dict, info: dict) -> int:
+        """The context size to ask for: whatever the model is already loaded with (asking for another size
+        loads it again, which takes seconds), else 16k, which a task never outgrows."""
+        for m in await ollama.running():
+            if m["name"] == model and (m.get("context") or 0) >= 8192:
+                return int(m["context"])
+        want = int(s.get("computer_num_ctx") or 16384)
+        return min(want, int(info["context_max"])) if info.get("context_max") else want
+
+    async def warm(self) -> str:
+        """Load the model now (when you share the screen or open the bar), so the first step doesn't wait for it."""
+        if self.busy() or self.warming:
+            return self.model or ""
+        self.warming = True
+        try:
+            s = {**config.load(), **config.OVERRIDES}
+            model, info = await self._pick_model(s)
+            if any(m["name"] == model for m in await ollama.running()):
+                return model
+            await self._free_card(s)
+            await ollama.load(model, await self._context(model, s, info), s.get("keep_alive", "15m"))
+            log.info("computer: %s is loaded and ready", model)
+            return model
+        except Exception as e:  # noqa: BLE001
+            log.info("computer: couldn't load the model ahead (%s)", e)
+            return ""
+        finally:
+            self.warming = False
 
     async def _ask(self, kind: str, text: str, **extra):
         aid = uuid.uuid4().hex[:8]
@@ -451,7 +497,6 @@ class Pilot:
         return "Linux with a KDE Plasma desktop", "open_app starts any installed app or opens a web address."
 
     async def _steps(self, task: str, screen: Screen, s: dict, info: dict) -> tuple[str, str]:
-        from ..agent import chat_num_ctx
         speed = SPEEDS.get(s.get("computer_speed") or "balanced", SPEEDS["balanced"])
         confirm_mode = s.get("computer_confirm") or "risky"
         max_steps = int(s.get("computer_max_steps") or 60)
@@ -468,7 +513,7 @@ class Pilot:
                                  open_hint=open_hint, notes=notes, instructions=instructions)
         if not tools_on:
             sys_text += NO_TOOLS_NOTE.format(names=", ".join(f["function"]["name"] for f in schemas))
-        options = {"num_ctx": chat_num_ctx({}, s, info), "temperature": 0.2}
+        options = {"num_ctx": await self._context(self.model, s, info), "temperature": 0.2, "num_predict": 1024}
         first = {"role": "user", "content": f"Task: {task}"}
         rounds: list[list[dict]] = []  # each step: the assistant turn and its tool results (and any user feedback)
         self.armed_at = time.time()
@@ -496,7 +541,7 @@ class Pilot:
                 fb.append({"role": "user", "content": f"The user says: {self.inbox.pop(0)}"})
             if fb:
                 rounds.append(fb)
-            jpeg = await screen.frame(fresh=0.3)
+            jpeg = await screen.frame(fresh=min(0.3, speed[2] + 0.05))
             small, (iw, ih) = await asyncio.to_thread(resize_jpeg, jpeg, side)
             st = await screen.state()
             note = [f"Step {step + 1}. This is the screen now."]
@@ -544,7 +589,7 @@ class Pilot:
                              "tps": round(ev.get("eval_count", 0) / (ns / 1e9), 1) if ns else None}
             if not calls:
                 calls = parse_text_actions(content)
-            self.emit({"type": "step", "n": step + 1, "phase": "acting", **stats})
+            self.emit({"type": "step", "n": step + 1, "phase": "acting", "say": content.strip()[:300], **stats})
             amsg = {"role": "assistant", "content": content.strip()}
             if calls and tools_on:
                 amsg["tool_calls"] = [{"function": c.get("function") or {}} for c in calls]
@@ -610,7 +655,7 @@ class Pilot:
                 if self.state == "paused" or await self._interrupted(screen):
                     rnd.append({"role": "tool", "content": "Stopped here: the user took over the mouse.", "tool_name": name})
                     break
-            await asyncio.sleep(0.35)  # let the screen catch up before the next look
+            await asyncio.sleep(speed[2])  # let the screen catch up before the next look
         return "limit", f"It stopped after {max_steps} steps (the limit in this page's settings)."
 
     def _needs_ok(self, name: str, args: dict, mode: str, just_allowed: bool) -> str:
@@ -622,6 +667,9 @@ class Pilot:
         if just_allowed:
             return ""
         if name == "click" and RISKY.search(str(args.get("target") or "")):
+            return desc
+        if name == "click_sequence" and any(RISKY.search(str(p.get("target") or "")) for p in args.get("points") or []
+                                            if isinstance(p, dict)):
             return desc
         if name == "press_keys":
             try:
@@ -648,6 +696,10 @@ class Pilot:
             return f"Open {args.get('name')}"
         if name == "switch_window":
             return f"Switch to {args.get('title')}"
+        if name == "click_sequence":
+            pts = args.get("points") or []
+            names = [str(p.get("target") or "?") for p in pts if isinstance(p, dict)] if isinstance(pts, list) else []
+            return f"Click {', '.join(names[:8])}{'…' if len(names) > 8 else ''}" if names else "Click several things"
         if name == "note":
             t = str(args.get("text") or "")
             return f"Note “{t[:60]}{'…' if len(t) > 60 else ''}”"
@@ -663,7 +715,7 @@ class Pilot:
         return name
 
     async def _act(self, screen: Screen, name: str, args: dict, aid: str, speed) -> str:
-        glide_s, cps = speed
+        glide_s, cps = speed[0], speed[1]
         W, H = screen.size
 
         def px(nx, ny):
@@ -679,6 +731,8 @@ class Pilot:
             return await self._interrupted(screen)
 
         ev = {"type": "action", "id": aid, "name": name, "args": args, "label": self._describe(name, args)}
+        if "." in aid:
+            ev["sub"] = True  # one click of a click_sequence: the page's log shows the sequence, the bar each click
         if name in ("click", "move", "scroll", "drag", "point", "note", "draw", "checklist"):
             nx, ny = _point(args)
             ev["at"] = [nx, ny]
@@ -686,6 +740,26 @@ class Pilot:
                 ev["to"] = list(_point(args, "to_x", "to_y"))
         self.emit(ev)
         kind = screen.kind
+
+        if name == "click_sequence":
+            pts = args.get("points") or []
+            if isinstance(pts, str):
+                try:
+                    pts = json.loads(pts)
+                except json.JSONDecodeError:
+                    pts = []
+            if not isinstance(pts, list) or not pts:
+                raise ValueError("no points given")
+            done = []
+            for i, pt in enumerate(pts[:40]):
+                if not isinstance(pt, dict):
+                    raise ValueError(f"point {i + 1} isn't an object with x and y")
+                if i and await check():
+                    return f"Clicked {', '.join(done)}; then the user took over."
+                await self._act(screen, "click", {**pt, "target": pt.get("target") or f"point {i + 1}"}, f"{aid}.{i}", speed)
+                done.append(str(pt.get("target") or f"({pt.get('x')}, {pt.get('y')})"))
+                await asyncio.sleep(max(0.05, speed[2] / 2))
+            return f"Clicked {len(done)}: {', '.join(done)}."
 
         if name == "note":
             text = str(args.get("text") or "").strip()
