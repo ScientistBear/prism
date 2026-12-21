@@ -9,13 +9,19 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import glob
+import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
 
+from .. import config
 from . import Screen, ScreenError, draw_pointer
+
+log = logging.getLogger("prism.computer")
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -137,7 +143,7 @@ def _start_menu_apps() -> list[Path]:
 
 class WindowsScreen(Screen):
     label = "This computer"
-    takeover_hint = "Move your mouse to take over, or press Esc to stop."
+    takeover_hint = "Move your mouse to take over, or press Esc twice to stop."
 
     def __init__(self):
         super().__init__()
@@ -146,13 +152,16 @@ class WindowsScreen(Screen):
         self.esc_injected_at = 0.0
         self.user_moved_at = 0.0
         self.stop_at = 0.0
+        self.esc_at = 0.0
         self._watch: threading.Thread | None = None
+        self.bar: subprocess.Popen | None = None
 
     def _measure(self):
         self.size = (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))  # the main display
 
     def _watcher(self):
-        """Notice you moving the mouse (to take over) or pressing Esc (to stop)."""
+        """Notice you moving the mouse (to take over) or pressing Esc twice (to stop: once is for the apps)."""
+        esc_was = False
         while self.live:
             now = time.time()
             if self.pointer is not None and now - self.injected_at > 0.25:
@@ -160,8 +169,14 @@ class WindowsScreen(Screen):
                 if abs(x - self.pointer[0]) > 6 or abs(y - self.pointer[1]) > 6:
                     self.user_moved_at = now
                     self.pointer = (x, y)
-            if user32.GetAsyncKeyState(VK["esc"]) & 0x8000 and now - self.esc_injected_at > 0.6:
-                self.stop_at = now
+            esc = bool(user32.GetAsyncKeyState(VK["esc"]) & 0x8000)
+            if esc and not esc_was and now - self.esc_injected_at > 0.6:
+                if now - self.esc_at < 1.0:
+                    self.stop_at = now
+                    self.esc_at = 0.0
+                else:
+                    self.esc_at = now
+            esc_was = esc
             time.sleep(0.05)
 
     async def connect(self) -> dict:
@@ -172,23 +187,52 @@ class WindowsScreen(Screen):
             self.live = True
             self._watch = threading.Thread(target=self._watcher, daemon=True)
             self._watch.start()
+        self.show_bar()
         self.touch()
         return await self.status()
 
+    def bar_on(self) -> bool:
+        return bool(self.bar and self.bar.poll() is None)
+
+    def show_bar(self):
+        """The Computer bar over the desktop (overlay_win.py), while the screen is shared."""
+        from . import bar_url
+        url = bar_url("desktop")
+        if self.bar_on() or not url:
+            return
+        py = Path(sys.executable)
+        if (py.parent / "pythonw.exe").exists():
+            py = py.parent / "pythonw.exe"  # no console window
+        logf = open(config.LOGS_DIR / "screen-bar.log", "ab")
+        try:
+            self.bar = subprocess.Popen([str(py), "-m", "prism.computer.overlay_win", "--base", url.split("/static/")[0],
+                                         "--shortcut", str(config.get("computer_shortcut") or "")],
+                                        cwd=str(Path(__file__).resolve().parents[2]), stdout=logf, stderr=logf,
+                                        stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as e:
+            log.warning("computer bar: %s", e)
+
+    def hide_bar(self):
+        if self.bar_on():
+            self.bar.terminate()
+        self.bar = None
+
     async def disconnect(self):
         self.live = False
+        self.hide_bar()
         self.pointer = None
 
     async def status(self) -> dict:
         if not self.size[0]:
             self._measure()
-        return {"state": "live" if self.live else "idle", "size": list(self.size), "error": "", "windows": True, "how": "windows"}
+        return {"state": "live" if self.live else "idle", "size": list(self.size), "error": "", "windows": True, "how": "windows",
+                "bar": self.bar_on()}
 
     async def frame(self, fresh: float = 0.0) -> bytes:
         from PIL import ImageGrab
 
         def grab():
-            img = ImageGrab.grab()
+            img = ImageGrab.grab(include_layered_windows=self.bar_on())  # the bar and its drawings are layered windows
             if img.size != self.size:
                 self._measure()
             return draw_pointer(img.convert("RGB"), _cursor())

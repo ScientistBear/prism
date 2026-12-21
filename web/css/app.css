@@ -1350,6 +1350,42 @@ a.rail-meter:hover { background: var(--tint); }
 .cu-composer:focus-within { box-shadow: inset 0 0 0 1px var(--line-2), 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); }
 .cu-composer textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 14.5px; line-height: 1.45; padding: 7px 2px; max-height: 200px; }
 .cu-settings { display: grid; gap: 12px; padding: 4px; }
+.cu-instr { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; max-height: 200px; border: 0; outline: 0; border-radius: 10px; padding: 8px 10px;
+  background: var(--field); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; }
+.cu-instr:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.cu-side-acts { display: flex; gap: 10px; flex: none; }
+
+/* the orb (also drawn by the Computer bar, web/overlay.html) */
+.cu-orb { position: relative; display: inline-block; flex: none; width: 44px; height: 44px; filter: drop-shadow(0 5px 12px rgba(30, 110, 230, .38)); }
+.cu-orb .petals { position: absolute; inset: 0; animation: cuSpin 14s linear infinite; }
+.cu-orb .petals i { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%;
+  background: radial-gradient(circle at 38% 32%, #e8f8ff 0%, #8fd3ff 26%, #3d96f6 62%, #1d62d8 100%); }
+.cu-orb .petals i:nth-child(1) { transform: rotate(0deg) translateY(-6px); }
+.cu-orb .petals i:nth-child(2) { transform: rotate(72deg) translateY(-6px); }
+.cu-orb .petals i:nth-child(3) { transform: rotate(144deg) translateY(-6px); }
+.cu-orb .petals i:nth-child(4) { transform: rotate(216deg) translateY(-6px); }
+.cu-orb .petals i:nth-child(5) { transform: rotate(288deg) translateY(-6px); }
+.cu-orb .core { position: absolute; inset: 9px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #c9efff, #4aa4ff 60%, #2a73e6);
+  box-shadow: inset 0 1px 3px rgba(255, 255, 255, .6); }
+.cu-orb svg { position: absolute; left: 14px; top: 12px; width: 18px; height: 20px; }
+.cu-orb svg path { fill: #0d2a58; fill-opacity: .86; stroke: #e9f6ff; stroke-opacity: .55; stroke-width: 1; stroke-linejoin: round; }
+.cu-orb.working .petals { animation-duration: 3.2s; }
+.cu-orb.working { animation: cuBreathe 1.6s ease-in-out infinite; }
+.cu-orb.asking { filter: drop-shadow(0 5px 14px rgba(255, 170, 40, .55)) hue-rotate(185deg) saturate(1.3); }
+.cu-orb.paused { filter: grayscale(.85); }
+.cu-orb.idle .petals { animation-duration: 22s; }
+@keyframes cuSpin { to { transform: rotate(360deg); } }
+@keyframes cuBreathe { 50% { transform: scale(1.08); } }
+.cu-hero { padding: 6px 0 4px; }
+.cu-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 5px 0 4px; border-radius: 14px; background: var(--tint);
+  font-size: 12.5px; font-weight: 600; color: var(--text-2); min-width: 0; max-width: min(520px, 46vw); }
+.cu-pill.on { background: color-mix(in srgb, var(--accent) 14%, var(--glass-bg-strong)); color: var(--text); }
+.cu-pill.asking { background: color-mix(in srgb, var(--warn) 18%, var(--glass-bg-strong)); }
+.cu-pill-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px; }
+.cu-pill-stop { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0; background: #10141b; display: grid; place-items: center; cursor: pointer; }
+.cu-pill-stop i { display: block; width: 7px; height: 7px; border-radius: 1.5px; background: #fff; }
+.cu-pill-stop:hover { background: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .cu-orb, .cu-orb .petals { animation: none !important; } }
 @media (max-width: 1100px) {
   .cu-body { grid-template-columns: 1fr; grid-template-rows: auto auto; overflow: auto; }
   .cu-main { min-height: auto; }

@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prism · Computer bar</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  The Computer bar: drawn over the whole screen while Prism's model uses the computer.
+  - On a Linux desktop, engines/screen_overlay.py shows this page in a see-through layer above every window;
+    only the parts marked .hit take clicks (it tells the shell where they are), the rest lets clicks through.
+  - On the practice screen it sits in an <iframe> over the pretend desktop and is only looked at.
+  It follows the pilot's event stream: what it's doing goes in the pill under the orb, questions get a card,
+  the notes, arrows and checklists the model draws appear on the screen, and a glow marks the AI's pointer.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    font-family: Inter, "Noto Sans", "Segoe UI", Cantarell, system-ui, sans-serif;
+    --ink: #151b26;
+    --glass: rgba(242, 245, 250, .93);
+    --dark: rgba(18, 21, 29, .985);
+    --edge: rgba(255, 255, 255, .14);
+    --blue: #2f8cff;
+    --amber: #ffb340;
+  }
+  html, body { margin: 0; height: 100%; background: transparent !important; overflow: hidden; }
+  body { pointer-events: none; -webkit-user-select: none; user-select: none; -webkit-font-smoothing: antialiased; }
+  body.shell .hit { pointer-events: auto; }
+  button { font: inherit; border: 0; cursor: pointer; }
+
+  /* ------------------------------------------------ the orb and its pill */
+  #bar { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column;
+         align-items: center; gap: 4px; z-index: 30; transition: opacity .3s, transform .35s cubic-bezier(.2, .9, .3, 1.2); }
+  #bar.away { opacity: 0; transform: translate(-50%, -14px); }
+  .orb { position: relative; width: 44px; height: 44px; cursor: pointer; filter: drop-shadow(0 5px 12px rgba(30, 110, 230, .38)); }
+  .orb .petals { position: absolute; inset: 0; animation: spin 14s linear infinite; }
+  .orb .petal { position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%;
+                background: radial-gradient(circle at 38% 32%, #e8f8ff 0%, #8fd3ff 26%, #3d96f6 62%, #1d62d8 100%); }
+  .orb .petal:nth-child(1) { transform: rotate(0deg) translateY(-6px); }
+  .orb .petal:nth-child(2) { transform: rotate(72deg) translateY(-6px); }
+  .orb .petal:nth-child(3) { transform: rotate(144deg) translateY(-6px); }
+  .orb .petal:nth-child(4) { transform: rotate(216deg) translateY(-6px); }
+  .orb .petal:nth-child(5) { transform: rotate(288deg) translateY(-6px); }
+  .orb .core { position: absolute; inset: 9px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #c9efff, #4aa4ff 60%, #2a73e6);
+               box-shadow: inset 0 1px 3px rgba(255, 255, 255, .6); }
+  .orb svg { position: absolute; left: 14px; top: 12px; width: 18px; height: 20px; }
+  .orb.working .petals { animation-duration: 3.2s; }
+  .orb.working { animation: breathe 1.6s ease-in-out infinite; }
+  .orb.asking { filter: drop-shadow(0 5px 14px rgba(255, 170, 40, .55)) hue-rotate(185deg) saturate(1.3); }
+  .orb.paused { filter: grayscale(.85) drop-shadow(0 4px 10px rgba(0, 0, 0, .3)); }
+  .orb.idle .petals { animation-duration: 22s; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe { 50% { transform: scale(1.08); } }
+
+  .pill { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 12px; border-radius: 13px; background: var(--glass);
+          color: var(--ink); font-size: 12.5px; font-weight: 600; letter-spacing: .01em; max-width: 460px;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, .22), inset 0 0 0 .5px rgba(255, 255, 255, .7); }
+  .pill .txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 390px; }
+  .pill .txt:only-child { padding-right: 8px; }
+  .pill .key { font-weight: 500; opacity: .55; margin-left: 2px; }
+  .pill .btn { flex: none; width: 19px; height: 19px; border-radius: 50%; background: #10141b; display: grid; place-items: center; padding: 0; }
+  .pill .btn i { display: block; width: 7px; height: 7px; border-radius: 1.5px; background: #fff; }
+  .pill .btn.play i { width: 0; height: 0; border-radius: 0; background: none; border-left: 7px solid #fff; border-top: 4.5px solid transparent;
+                      border-bottom: 4.5px solid transparent; margin-left: 2px; }
+  .pill.warn { background: #fff4df; }
+  .pill.bad { background: #ffe4e1; }
+
+  /* ------------------------------------------------ the panel: type to it, settings */
+  .panel { width: 440px; margin-top: 4px; border-radius: 18px; background: var(--dark); color: #eef2f8; padding: 10px;
+           box-shadow: 0 18px 50px rgba(0, 0, 0, .45), inset 0 0 0 .5px var(--edge); display: none; }
+  #bar.open .panel { display: block; animation: drop .22s cubic-bezier(.2, .9, .3, 1.2); }
+  @keyframes drop { from { opacity: 0; transform: translateY(-8px) scale(.97); } }
+  .composer { display: flex; align-items: flex-end; gap: 8px; background: rgba(255, 255, 255, .07); border-radius: 13px; padding: 6px 6px 6px 12px; }
+  .composer textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 14.5px;
+                       line-height: 1.4; padding: 5px 0; max-height: 140px; -webkit-user-select: text; user-select: text; }
+  .composer textarea::placeholder { color: rgba(238, 242, 248, .45); }
+  .round { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, .1); color: #fff; flex: none; }
+  .round.go { background: var(--blue); }
+  .round:disabled { opacity: .35; cursor: default; }
+  .round svg { width: 16px; height: 16px; }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: rgba(238, 242, 248, .65); }
+  .row .grow { flex: 1; }
+  .seg { display: inline-flex; background: rgba(255, 255, 255, .07); border-radius: 9px; padding: 2px; }
+  .seg button { background: none; color: rgba(238, 242, 248, .7); padding: 4px 9px; border-radius: 7px; font-size: 12px; }
+  .seg button.on { background: rgba(255, 255, 255, .16); color: #fff; }
+  .link { background: none; color: rgba(238, 242, 248, .75); padding: 4px 6px; border-radius: 6px; font-size: 12px; }
+  .link:hover { color: #fff; background: rgba(255, 255, 255, .08); }
+  .hint { margin-top: 7px; font-size: 11.5px; color: rgba(238, 242, 248, .45); text-align: center; }
+
+  /* ------------------------------------------------ a question or an OK */
+  .card { width: 380px; margin-top: 6px; border-radius: 16px; background: var(--dark); color: #eef2f8; padding: 12px 12px 10px;
+          box-shadow: 0 18px 50px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(255, 179, 64, .45); animation: drop .22s cubic-bezier(.2, .9, .3, 1.2); }
+  .card .lbl { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--amber); }
+  .card .q { font-size: 14px; font-weight: 600; margin: 4px 0 10px; line-height: 1.35; }
+  .card .acts { display: flex; gap: 8px; justify-content: flex-end; }
+  .card .acts button { padding: 7px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; background: rgba(255, 255, 255, .1); color: #fff; }
+  .card .acts button.yes { background: var(--blue); }
+  .card input { width: 100%; box-sizing: border-box; border: 0; outline: 0; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px;
+                background: rgba(255, 255, 255, .08); color: #fff; font: inherit; font-size: 13.5px; -webkit-user-select: text; user-select: text; }
+  .card .from-page { font-size: 11.5px; color: rgba(238, 242, 248, .5); text-align: right; }
+
+  /* ------------------------------------------------ the AI's pointer, and what it draws */
+  #halo { position: fixed; left: 0; top: 0; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; z-index: 20; opacity: 0;
+          background: radial-gradient(circle, rgba(70, 160, 255, .0) 38%, rgba(70, 160, 255, .38) 52%, rgba(70, 160, 255, 0) 72%);
+          transition: opacity .3s, transform .5s cubic-bezier(.45, 0, .2, 1); will-change: transform; }
+  #halo.on { opacity: 1; }
+  .ripple { position: fixed; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 2.5px solid rgba(60, 150, 255, .9);
+            z-index: 21; animation: ripple .6s ease-out forwards; }
+  @keyframes ripple { to { transform: scale(3.2); opacity: 0; } }
+
+  #marks { position: fixed; inset: 0; z-index: 10; }
+  #ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  #ink * { vector-effect: non-scaling-stroke; }
+  .mk { position: absolute; animation: pop .25s cubic-bezier(.2, .9, .3, 1.3); }
+  @keyframes pop { from { opacity: 0; transform: var(--t, none) scale(.85); } }
+  .note { --t: translate(-50%, -50%); transform: var(--t); max-width: 420px; padding: 6px 14px 7px; border-radius: 15px; background: rgba(12, 14, 20, .9);
+          font-weight: 650; line-height: 1.3; box-shadow: 0 6px 20px rgba(0, 0, 0, .3); white-space: pre-wrap; }
+  .note.s { font-size: 14px; } .note.m { font-size: 19px; } .note.l { font-size: 28px; border-radius: 20px; } .note.xl { font-size: 42px; border-radius: 26px; }
+  .note.plain { background: none; box-shadow: none; text-shadow: 0 1px 3px rgba(0, 0, 0, .7), 0 0 12px rgba(0, 0, 0, .35); padding: 0; }
+  .list { min-width: 220px; max-width: 360px; padding: 10px 14px 12px; border-radius: 14px; background: rgba(12, 14, 20, .9); color: #f2f5fa;
+          box-shadow: 0 8px 26px rgba(0, 0, 0, .35); font-size: 15px; }
+  .list b { display: block; font-size: 15px; margin-bottom: 6px; }
+  .list .it { display: flex; gap: 8px; align-items: flex-start; padding: 3px 0; line-height: 1.3; }
+  .list .box { flex: none; width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid rgba(255, 255, 255, .55); margin-top: 1px;
+               display: grid; place-items: center; font-size: 11px; color: #0c1a10; transition: background .2s; }
+  .list .it.done .box { background: #49d17a; border-color: #49d17a; }
+  .list .it.done span { opacity: .55; text-decoration: line-through; }
+  .mk .x { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; border-radius: 50%; background: #2a2f3a; color: #fff;
+           font-size: 12px; line-height: 18px; text-align: center; padding: 0; box-shadow: 0 2px 6px rgba(0, 0, 0, .35); opacity: .8; }
+  .mk .x:hover { opacity: 1; background: #444b59; }
+  .gone { transition: opacity .25s; opacity: 0 !important; }
+
+  @media (prefers-reduced-motion: reduce) { .orb, .orb .petals, .mk { animation: none !important; } #halo { transition: opacity .3s !important; } }
+
+  /* the practice screen is small: the orb sits beside the pill, above the windows */
+  body.compact #bar { flex-direction: row; top: 6px; gap: 6px; }
+  body.compact .orb { zoom: .66; }
+  body.compact .pill { height: 24px; font-size: 12px; }
+  body.compact .card { position: absolute; top: 30px; left: 50%; transform: translateX(-50%); }
+</style>
+</head>
+<body>
+<div id="marks"><svg id="ink"></svg></div>
+<div id="halo"></div>
+<div id="bar" class="away">
+  <div class="orb idle hit" id="orb" title="Prism (Ctrl+Space)">
+    <div class="petals"><i class="petal"></i><i class="petal"></i><i class="petal"></i><i class="petal"></i><i class="petal"></i></div>
+    <div class="core"></div>
+    <svg viewBox="0 0 18 20"><path d="M2 1.5 L2 16.5 L6.2 12.6 L9 18.6 L11.6 17.4 L8.9 11.6 L14.6 11.4 Z" fill="#0d2a58" fill-opacity=".86"
+      stroke="#e9f6ff" stroke-opacity=".55" stroke-width="1" stroke-linejoin="round"/></svg>
+  </div>
+  <div class="pill hit" id="pill"><span class="txt" id="txt">Starting…</span></div>
+  <div class="panel hit" id="panel">
+    <div class="composer">
+      <textarea id="ta" rows="1" placeholder="Ask Prism to do something…"></textarea>
+      <button class="round" id="mic" title="Voice needs a speech model (see Prism's Computer settings)" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button class="round go" id="send" title="Send (Enter)" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+    </div>
+    <div class="row">
+      <span>Speed</span>
+      <div class="seg" id="speed"><button data-v="deliberate">Deliberate</button><button data-v="balanced">Balanced</button><button data-v="fast">Fast</button></div>
+      <div class="grow"></div>
+      <button class="link" id="clearmarks">Clear marks</button>
+      <button class="link" id="openprism">Prism</button>
+    </div>
+    <div class="hint" id="hint">Enter to send · Esc to close · move your mouse to take over</div>
+  </div>
+  <div id="cards"></div>
+</div>
+
+<script>
+(() => {
+  const qs = new URLSearchParams(location.search);
+  const KIND = qs.get('kind') || 'desktop';
+  const SHELL = window.webkit?.messageHandlers?.prism;  // the desktop shell (engines/screen_overlay.py)
+  if (SHELL) document.body.classList.add('shell');
+  if (KIND === 'practice') document.body.classList.add('compact');
+  const toShell = (m) => { try { SHELL && SHELL.postMessage(JSON.stringify(m)); } catch (e) { /* no shell */ } };
+  const $ = (id) => document.getElementById(id);
+  const api = async (path, body, method) => {
+    const r = await fetch(path, body === undefined && !method ? {} : {
+      method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    if (!r.ok) throw new Error(path + ' ' + r.status);
+    return r.json();
+  };
+  const GLIDE = { deliberate: 1.0, slow: 1.0, balanced: 0.5, normal: 0.5, fast: 0.2, instant: 0 };
+
+  const S = { state: 'idle', task: '', mine: false, say: '', flash: null, flashUntil: 0, pauseReason: '', speed: 'balanced',
+              open: false, pausedForTyping: false, asks: new Map(), marks: new Map(), halo: null, lastAt: null, holes: 0 };
+
+  // ------------------------------------------------ the pill and orb
+  function pillText() {
+    if (S.flash && Date.now() < S.flashUntil) return S.flash;
+    if (!S.mine) return null;
+    if (S.state === 'asking') return { t: 'Waiting for you', cls: 'warn', btn: 'stop' };
+    if (S.state === 'paused') return { t: S.pausedForTyping ? 'Paused while you type' : 'Paused · you have the mouse', cls: '', btn: 'play' };
+    if (S.state === 'starting') return { t: 'Starting…', btn: 'stop' };
+    if (S.state === 'running') return { t: S.say || S.task || 'Working…', btn: 'stop' };
+    return null;
+  }
+  function render() {
+    const orb = $('orb'), pill = $('pill');
+    const busy = S.mine && ['running', 'starting', 'asking', 'paused'].includes(S.state);
+    orb.className = 'orb hit ' + (!busy ? 'idle' : S.state === 'running' || S.state === 'starting' ? 'working' : S.state);
+    const p = pillText() || { t: 'Ready', key: KIND === 'desktop' ? 'Ctrl+Space' : '' };
+    pill.className = 'pill hit ' + (p.cls || '');
+    pill.innerHTML = '';
+    const t = document.createElement('span');
+    t.className = 'txt'; t.textContent = p.t;
+    if (p.key && !S.open) { const k = document.createElement('span'); k.className = 'key'; k.textContent = ' · ' + p.key; t.appendChild(k); }
+    pill.appendChild(t);
+    if (p.btn) {
+      const b = document.createElement('button');
+      b.className = 'btn ' + (p.btn === 'play' ? 'play' : '');
+      b.title = p.btn === 'play' ? 'Carry on' : 'Stop';
+      b.innerHTML = '<i></i>';
+      b.onclick = (e) => { e.stopPropagation(); p.btn === 'play' ? resume() : api('/api/computer/stop').catch(() => {}); };
+      pill.appendChild(b);
+    }
+    $('bar').classList.toggle('open', S.open);
+    for (const b of $('speed').children) b.classList.toggle('on', (b.dataset.v === S.speed) || (S.speed === 'normal' && b.dataset.v === 'balanced')
+                                                                || (S.speed === 'slow' && b.dataset.v === 'deliberate'));
+    $('ta').placeholder = busy ? 'Tell it something while it works…' : 'Ask Prism to do something…';
+    renderCards();
+    regionsSoon();
+  }
+  function flash(t, cls, ms = 3500) { S.flash = { t, cls }; S.flashUntil = Date.now() + ms; render(); setTimeout(render, ms + 30); }
+
+  // ------------------------------------------------ cards: an OK, or a question
+  function renderCards() {
+    const box = $('cards');
+    const want = [...S.asks.values()];
+    for (const el of [...box.children]) if (!S.asks.has(el.dataset.id)) el.remove();
+    for (const a of want) {
+      if (box.querySelector(`[data-id="${a.id}"]`)) continue;
+      const c = document.createElement('div');
+      c.className = 'card hit'; c.dataset.id = a.id;
+      const lbl = document.createElement('div'); lbl.className = 'lbl'; lbl.textContent = a.kind === 'confirm' ? 'Okay to do this?' : 'Prism asks';
+      const q = document.createElement('div'); q.className = 'q'; q.textContent = a.text;
+      c.append(lbl, q);
+      if (!SHELL) {  // the practice screen: answered in Prism's Computer page
+        const f = document.createElement('div'); f.className = 'from-page'; f.textContent = 'Answer in Prism’s Computer page';
+        c.append(f);
+      } else if (a.kind === 'confirm') {
+        const acts = document.createElement('div'); acts.className = 'acts';
+        const no = document.createElement('button'); no.textContent = 'Don’t'; no.onclick = () => answer(a.id, false);
+        const yes = document.createElement('button'); yes.className = 'yes'; yes.textContent = 'Allow'; yes.onclick = () => answer(a.id, true);
+        acts.append(no, yes); c.append(acts);
+      } else {
+        const inp = document.createElement('input'); inp.placeholder = 'Your answer';
+        const acts = document.createElement('div'); acts.className = 'acts';
+        const skip = document.createElement('button'); skip.textContent = 'Skip'; skip.onclick = () => answer(a.id, '');
+        const ok = document.createElement('button'); ok.className = 'yes'; ok.textContent = 'Send'; ok.onclick = () => answer(a.id, inp.value);
+        inp.onfocus = () => toShell({ type: 'keyboard', on: true });
+        inp.onblur = () => { if (!S.open) toShell({ type: 'keyboard', on: false }); };
+        inp.onkeydown = (e) => { if (e.key === 'Enter') answer(a.id, inp.value); };
+        acts.append(skip, ok); c.append(inp, acts);
+      }
+      box.append(c);
+    }
+  }
+  function answer(id, value) {
+    S.asks.delete(id); render();
+    if (!S.open) toShell({ type: 'keyboard', on: false });
+    api('/api/computer/answer', { id, value }).catch(() => {});
+  }
+
+  // ------------------------------------------------ the panel
+  function openPanel() {
+    if (!SHELL) return;
+    S.open = true; render();
+    toShell({ type: 'keyboard', on: true });
+    setTimeout(() => $('ta').focus(), 30);
+    if (S.mine && (S.state === 'running' || S.state === 'starting')) {  // what you type goes first: it waits while you type
+      S.pausedForTyping = true;
+      api('/api/computer/pause', { reason: 'Paused while you type a message.' }).catch(() => {});
+    }
+  }
+  function closePanel(sent) {
+    S.open = false; $('ta').blur(); render();
+    toShell({ type: 'keyboard', on: false });
+    if (S.pausedForTyping && !sent) resume();
+    S.pausedForTyping = false;
+  }
+  function resume() { S.pausedForTyping = false; api('/api/computer/resume').catch(() => {}); }
+  function send() {
+    const text = $('ta').value.trim();
+    if (!text) return;
+    $('ta').value = ''; grow();
+    closePanel(true);
+    S.say = ''; S.task = text;
+    api('/api/computer/task', { text, kind: KIND }).catch(() => flash('Couldn’t reach Prism', 'bad'));
+  }
+  function grow() { const ta = $('ta'); ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 140) + 'px'; $('send').disabled = !ta.value.trim(); regionsSoon(); }
+  $('ta').addEventListener('input', grow);
+  $('ta').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    if (e.key === 'Escape') { e.preventDefault(); closePanel(false); }
+  });
+  $('send').onclick = send;
+  $('orb').onclick = () => (S.open ? closePanel(false) : openPanel());
+  $('pill').onclick = () => { if (!S.open) openPanel(); };
+  $('speed').onclick = (e) => {
+    const v = e.target.dataset?.v;
+    if (!v) return;
+    S.speed = v; render();
+    api('/api/settings', { computer_speed: v }, 'PUT').catch(() => {});
+  };
+  $('clearmarks').onclick = () => api('/api/computer/marks/clear', { kind: KIND }).catch(() => {});
+  $('openprism').onclick = () => { toShell({ type: 'open', url: location.origin + '/#/computer' }); closePanel(false); };
+  window.prismToggle = () => (S.open ? closePanel(false) : openPanel());  // the shell's Ctrl+Space
+  window.prismClose = () => { if (S.open) closePanel(false); };
+
+  // ------------------------------------------------ the AI's pointer
+  const px = (at) => [at[0] / 1000 * innerWidth, at[1] / 1000 * innerHeight];
+  let haloOff = 0;
+  function moveHalo(at, seconds) {
+    const h = $('halo');
+    const [x, y] = px(at);
+    const d = S.lastAt ? Math.hypot(x - S.lastAt[0], y - S.lastAt[1]) : innerWidth / 3;
+    const g = (GLIDE[S.speed] ?? 0.5) * (0.35 + 0.65 * Math.min(d / innerWidth, 1));
+    h.style.transitionDuration = `.3s, ${seconds ?? g}s`;
+    h.style.transform = `translate(${x}px, ${y}px)`;
+    h.classList.add('on');
+    S.lastAt = [x, y];
+    clearTimeout(haloOff);
+    haloOff = setTimeout(() => h.classList.remove('on'), 2500 + g * 1000);
+    return g;
+  }
+  function ripple(at, delay) {
+    setTimeout(() => {
+      const [x, y] = px(at);
+      const r = document.createElement('div');
+      r.className = 'ripple'; r.style.left = x + 'px'; r.style.top = y + 'px';
+      document.body.appendChild(r);
+      setTimeout(() => r.remove(), 700);
+    }, delay * 1000);
+  }
+  // when the AI is about to click where the bar is, let that click through to the window underneath
+  function stepAside(at) {
+    const [x, y] = px(at);
+    for (const r of hitRects()) {
+      if (x >= r[0] - 4 && x <= r[0] + r[2] + 4 && y >= r[1] - 4 && y <= r[1] + r[3] + 4) {
+        S.holes++; regionsNow();
+        setTimeout(() => { S.holes--; regionsNow(); }, 2500);
+        return;
+      }
+    }
+  }
+
+  // ------------------------------------------------ marks
+  const NS = 'http://www.w3.org/2000/svg';
+  const COLORS = { red: '#ff4d4f', white: '#ffffff', yellow: '#ffd43b', green: '#40d37a', blue: '#4aa3ff', orange: '#ff9f2e',
+                   purple: '#b18cff', pink: '#ff74c8', black: '#111111', gray: '#b9c0cc', grey: '#b9c0cc' };
+  const color = (c, d) => COLORS[String(c || '').toLowerCase()] || (/^#[0-9a-f]{3,8}$/i.test(c || '') ? c : d);
+  function addMark(m) {
+    removeMark(m.id, true);
+    S.marks.set(m.id, m);
+    const layer = $('marks');
+    const col = color(m.color, m.kind === 'note' ? '#ffffff' : '#ff4d4f');
+    let el;
+    if (m.kind === 'note' || m.kind === 'label') {
+      el = document.createElement('div');
+      el.className = `mk note ${['s', 'm', 'l', 'xl'].includes(m.size) ? m.size : 'm'} ${m.kind === 'label' || m.style === 'plain' ? 'plain' : ''}`;
+      el.textContent = m.text || '';
+      el.style.color = col;
+      if (m.background) el.style.background = color(m.background, 'rgba(12,14,20,.9)');
+      const [x, y] = px(m.at); el.style.left = x + 'px'; el.style.top = y + 'px';
+    } else if (m.kind === 'checklist') {
+      el = document.createElement('div');
+      el.className = 'mk list';
+      const [x, y] = px(m.at); el.style.left = x + 'px'; el.style.top = y + 'px';
+      if (m.title) { const b = document.createElement('b'); b.textContent = m.title; el.appendChild(b); }
+      (m.items || []).forEach((it) => {
+        const row = document.createElement('div'); row.className = 'it' + (it.done ? ' done' : '');
+        const bx = document.createElement('i'); bx.className = 'box'; bx.textContent = it.done ? '✓' : '';
+        const sp = document.createElement('span'); sp.textContent = it.text;
+        row.append(bx, sp); el.appendChild(row);
+      });
+    } else {
+      const g = document.createElementNS(NS, 'g');
+      g.dataset.id = m.id;
+      g.setAttribute('class', 'mk');
+      const w = m.width || (m.kind === 'highlight' ? 18 : 4);
+      const st = (e, fill) => { e.setAttribute('stroke', col); e.setAttribute('stroke-width', w); e.setAttribute('fill', fill || 'none');
+                                e.setAttribute('stroke-linecap', 'round'); e.setAttribute('stroke-linejoin', 'round');
+                                e.setAttribute('style', 'filter: drop-shadow(0 1px 2px rgba(0,0,0,.45))'); return e; };
+      const [x, y] = px(m.at);
+      const [x2, y2] = m.to ? px(m.to) : [x, y];
+      if (m.kind === 'circle') {
+        const e = document.createElementNS(NS, 'ellipse');
+        let rx = Math.abs(x2 - x), ry = Math.abs(y2 - y);
+        if (!m.to) { rx = ry = 38; }
+        e.setAttribute('cx', x); e.setAttribute('cy', y); e.setAttribute('rx', Math.max(rx, 10)); e.setAttribute('ry', Math.max(ry, 10));
+        g.appendChild(st(e));
+      } else if (m.kind === 'box') {
+        const e = document.createElementNS(NS, 'rect');
+        e.setAttribute('x', Math.min(x, x2)); e.setAttribute('y', Math.min(y, y2));
+        e.setAttribute('width', Math.max(Math.abs(x2 - x), 8)); e.setAttribute('height', Math.max(Math.abs(y2 - y), 8)); e.setAttribute('rx', 8);
+        g.appendChild(st(e));
+      } else if (m.kind === 'arrow' || m.kind === 'line' || m.kind === 'underline' || m.kind === 'highlight') {
+        const e = document.createElementNS(NS, 'line');
+        const yy2 = m.kind === 'underline' || m.kind === 'highlight' ? y : y2;
+        e.setAttribute('x1', x); e.setAttribute('y1', y); e.setAttribute('x2', x2); e.setAttribute('y2', yy2);
+        if (m.kind === 'highlight') { e.setAttribute('stroke-opacity', '.38'); }
+        g.appendChild(st(e));
+        if (m.kind === 'arrow') {
+          const a = Math.atan2(yy2 - y, x2 - x), L = 16;
+          const h = document.createElementNS(NS, 'path');
+          h.setAttribute('d', `M${x2 - L * Math.cos(a - 0.45)},${yy2 - L * Math.sin(a - 0.45)} L${x2},${yy2} L${x2 - L * Math.cos(a + 0.45)},${yy2 - L * Math.sin(a + 0.45)}`);
+          g.appendChild(st(h));
+        }
+      } else if (m.kind === 'cross' || m.kind === 'check') {
+        const p = document.createElementNS(NS, 'path'), r = 16;
+        p.setAttribute('d', m.kind === 'cross' ? `M${x - r},${y - r} L${x + r},${y + r} M${x + r},${y - r} L${x - r},${y + r}`
+                                               : `M${x - r},${y} L${x - r / 3},${y + r * 0.7} L${x + r},${y - r * 0.8}`);
+        g.appendChild(st(p));
+      } else if (m.kind === 'dot') {
+        const c = document.createElementNS(NS, 'circle');
+        c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', 7); c.setAttribute('fill', col);
+        g.appendChild(c);
+      }
+      $('ink').appendChild(g);
+      el = null;
+    }
+    if (el) {
+      el.dataset.id = m.id;
+      if (SHELL) {
+        const x = document.createElement('button');
+        x.className = 'x hit'; x.textContent = '×'; x.title = 'Remove';
+        x.onclick = () => api('/api/computer/marks/clear', { kind: KIND, ids: [m.id] }).catch(() => {});
+        el.appendChild(x);
+      }
+      layer.appendChild(el);
+    }
+    regionsSoon();
+  }
+  function removeMark(id, now) {
+    S.marks.delete(id);
+    document.querySelectorAll(`[data-id="${CSS.escape(id)}"]`).forEach((el) => {
+      if (el.closest('#cards')) return;
+      if (now) { el.remove(); return; }
+      el.classList.add('gone'); setTimeout(() => el.remove(), 260);
+    });
+    regionsSoon();
+  }
+  addEventListener('resize', () => { const all = [...S.marks.values()]; all.forEach((m) => addMark(m)); });
+
+  // ------------------------------------------------ tell the shell which parts take clicks
+  function hitRects() {
+    const out = [];
+    document.querySelectorAll('.hit').forEach((el) => {
+      if (!el.offsetParent && el.id !== 'bar') return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push([Math.floor(r.left), Math.floor(r.top), Math.ceil(r.width), Math.ceil(r.height)]);
+    });
+    return out;
+  }
+  let rq = 0;
+  function regionsNow() {
+    if (!SHELL) return;
+    // while the AI works, only the stop button (and any question for you) takes clicks
+    let rects = S.holes > 0 ? [] : hitRects();
+    toShell({ type: 'regions', rects });
+  }
+  function regionsSoon() { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => { regionsNow(); setTimeout(regionsNow, 300); }); }
+
+  // ------------------------------------------------ the pilot's events
+  function onEvent(ev) {
+    switch (ev.type) {
+      case 'status':
+        S.state = ev.state; S.task = ev.task || S.task; S.mine = (ev.kind || 'desktop') === KIND;
+        if (ev.state !== 'paused') S.pausedForTyping = false;
+        if (ev.state === 'idle') { S.say = ''; S.asks.clear(); }
+        render();
+        break;
+      case 'task': if ((ev.kind || 'desktop') === KIND) { S.task = ev.text; S.say = ''; } break;
+      case 'step': if (ev.phase === 'thinking') S.saying = true; break;
+      case 'text':
+        if (S.saying) { S.say = ''; S.saying = false; }
+        S.say = (S.say + ev.text).replace(/\s+/g, ' ').trim().slice(0, 140);
+        render();
+        break;
+      case 'action':
+        if (!S.mine) break;
+        if (ev.at && ['click', 'move', 'scroll', 'drag', 'point'].includes(ev.name)) {
+          stepAside(ev.at);
+          const g = moveHalo(ev.at);
+          if (ev.name === 'click') ripple(ev.at, g);
+          if (ev.name === 'drag' && ev.to) setTimeout(() => moveHalo(ev.to, Math.max(g, 0.3)), g * 1000);
+        }
+        break;
+      case 'ask': if (S.mine) { S.asks.set(ev.id, { id: ev.id, kind: ev.kind, text: ev.text }); render(); } break;
+      case 'answered': S.asks.delete(ev.id); render(); break;
+      case 'mark': if ((ev.kind || 'desktop') === KIND && ev.mark) addMark(ev.mark); break;
+      case 'unmark':
+        if ((ev.kind || 'desktop') !== KIND) break;
+        (ev.ids && ev.ids.length ? ev.ids : [...S.marks.keys()]).forEach((id) => removeMark(id));
+        break;
+      case 'end':
+        if (!S.mine) break;
+        S.asks.clear();
+        flash(ev.outcome === 'done' ? (ev.summary ? 'Done · ' + ev.summary : 'Done')
+            : ev.outcome === 'stopped' ? 'Stopped' : ev.outcome === 'limit' ? 'Stopped at the step limit' : 'Couldn’t finish' + (ev.summary ? ' · ' + ev.summary : ''),
+              ev.outcome === 'done' ? '' : ev.outcome === 'stopped' ? '' : 'bad', ev.outcome === 'done' ? 5000 : 6000);
+        break;
+      case 'error': if (S.mine) flash(ev.text, 'bad', 6000); break;
+      case 'notice': if (S.mine) flash(ev.text, 'warn', 4000); break;
+    }
+  }
+
+  let run = '', next = 0, es = null, retry = 0;
+  function follow() {
+    es = new EventSource(`/api/computer/events?run=${run}&start=${next}`);
+    es.onmessage = (m) => {
+      retry = 0;
+      let ev; try { ev = JSON.parse(m.data); } catch { return; }
+      if (ev.type === 'ping') return;
+      if (ev.run && ev.run !== run) { run = ev.run; next = 0; replayTo = 0; }
+      next = (ev.seq ?? next) + 1;
+      if (ev.seq != null && ev.seq < replayTo) { replayEvent(ev); return; }
+      onEvent(ev);
+    };
+    es.onerror = () => { es.close(); setTimeout(follow, Math.min(8000, 500 * 2 ** retry++)); if (retry > 3) toShell({ type: 'lost' }); };
+  }
+  // catching up on an old log: only the state matters (not every ripple and flash of the past)
+  let replayTo = 0;
+  function replayEvent(ev) {
+    if (ev.type === 'ask') S.asks.set(ev.id, { id: ev.id, kind: ev.kind, text: ev.text });
+    if (ev.type === 'answered') S.asks.delete(ev.id);
+    if (ev.type === 'text' || ev.type === 'step' || ev.type === 'task') onEvent(ev);
+  }
+
+  async function boot() {
+    try {
+      const [st, marks, settings] = await Promise.all([
+        api(`/api/computer?kind=${KIND}`, undefined), api(`/api/computer/marks?kind=${KIND}`, undefined), api('/api/settings', undefined)]);
+      S.speed = settings.computer_speed || 'balanced';
+      const p = st.pilot;
+      S.state = p.state; S.task = p.task || ''; S.mine = (p.kind || 'desktop') === KIND;
+      run = p.run; next = 0; replayTo = p.events;
+      (marks.marks || []).forEach(addMark);
+    } catch (e) { /* Prism is starting: the stream will catch up */ }
+    follow();
+    render();
+    requestAnimationFrame(() => $('bar').classList.remove('away'));
+  }
+  boot();
+  setInterval(render, 2000);  // flashes run out, and the pill catches up
+})();
+</script>
+</body>
+</html>

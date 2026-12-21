@@ -26,7 +26,17 @@ jobs:
       - name: Tests
         shell: bash
         timeout-minutes: 10
+        env:
+          PRISM_TEST_ARTIFACTS: ${{ github.workspace }}/test-artifacts
         run: '"$PY" -m pytest tests -q'
+      - name: Screenshots from the tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-screenshots-${{ matrix.os }}
+          path: test-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Start Prism and try it (Linux)
         if: runner.os == 'Linux'
         run: |

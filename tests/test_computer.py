@@ -283,6 +283,44 @@ def test_messages_while_it_works_reach_the_model(world):
     assert any("use the blue one" in (m.get("content") or "") for m in world["sent"][1]["messages"])
 
 
+def test_it_draws_on_the_screen_and_ticks_off_its_plan(world, monkeypatch):
+    monkeypatch.setitem(config.OVERRIDES, "computer_confirm", "every")  # drawing never needs your OK, even then
+    monkeypatch.setitem(config.OVERRIDES, "computer_instructions", "Always say hello first.")
+    world["replies"] = [
+        _reply("Showing you.", [("note", {"x": 500, "y": 100, "text": "This is Notes", "color": "yellow", "size": "l"}),
+                                ("draw", {"shape": "arrow", "x": 400, "y": 200, "to_x": 260, "to_y": 480}),
+                                ("draw", {"shape": "box", "x": 10, "y": 10}),  # a box needs its other corner: an error
+                                ("checklist", {"x": 700, "y": 600, "title": "Plan", "items": ["Open Notes", "Write it"]})]),
+        _reply("", [("check_item", {"id": "m3", "item": 2})]),
+        _reply("", [("clear_marks", {"ids": ["m1"]})]),
+        _reply("", [("done", {"summary": "Shown."})]),
+    ]
+    p, evs = _go(world)
+    assert not [e for e in evs if e["type"] == "ask"]
+    marks = [e["mark"] for e in evs if e["type"] == "mark"]
+    assert [m["kind"] for m in marks] == ["note", "arrow", "checklist", "checklist"]
+    assert marks[0] == {**marks[0], "id": "m1", "at": [500.0, 100.0], "text": "This is Notes", "color": "yellow", "size": "l"}
+    assert marks[1]["to"] == [260.0, 480.0]
+    assert [i["done"] for i in marks[3]["items"]] == [False, True]
+    assert [e["ids"] for e in evs if e["type"] == "unmark"] == [["m1"]]
+    assert list(p.marks["desktop"]) == ["m2", "m3"]  # what's still on the screen
+    bad = [e for e in evs if e["type"] == "action_done" and not e["ok"]]
+    assert len(bad) == 1 and "to_x" in bad[0]["result"]
+    # it's told what it has drawn (so it can tick things off), and your standing instructions
+    msgs = world["sent"][1]["messages"]
+    assert "m3 checklist “Plan”" in msgs[-1]["content"] and "Always say hello first." in msgs[0]["content"]
+
+    async def clear_all():
+        n = p.clear_marks("desktop")
+        await asyncio.sleep(0)
+        return n
+    assert asyncio.run(clear_all()) == 2 and not p.marks["desktop"]
+
+
+def test_old_speed_names_still_work(world, monkeypatch):
+    assert pilot_mod.SPEEDS["slow"] == pilot_mod.SPEEDS["deliberate"] and pilot_mod.SPEEDS["normal"] == pilot_mod.SPEEDS["balanced"]
+
+
 def test_no_model_that_can_see(world, monkeypatch):
     async def show(name):
         return {"tools": True, "vision": False}
@@ -344,6 +382,16 @@ def test_practice_screen_takes_real_clicks_and_typing():
 
 def test_the_linux_screen_helper_compiles():
     py_compile.compile(str(ROOT / "engines" / "screen_portal.py"), doraise=True)
+    py_compile.compile(str(ROOT / "engines" / "screen_overlay.py"), doraise=True)
+    py_compile.compile(str(ROOT / "prism" / "computer" / "overlay_win.py"), doraise=True)
+
+
+def test_the_windows_bar_reads_shortcuts():
+    from prism.computer.overlay_win import hotkey
+    assert hotkey("Ctrl+Space") == (2, 0x20)
+    assert hotkey("ctrl+alt+p") == (3, ord("P"))
+    assert hotkey("Win+F2") == (8, 0x71)
+    assert hotkey("") is None and hotkey("ctrl+nope") is None
 
 
 # ---------------------------------------------------------------- Windows: the real desktop
@@ -414,3 +462,96 @@ def test_windows_desktop_types_into_a_real_window(tmp_path):
         asyncio.run(go())
     finally:
         proc.kill()
+
+
+# a stand-in for Prism, for the Windows bar: its state, three drawings and the event stream
+BAR_EVENTS = [
+    {"type": "status", "state": "running", "kind": "desktop", "task": "Testing the bar", "seq": 0, "run": "r1"},
+    {"type": "mark", "kind": "desktop", "seq": 1, "run": "r1",
+     "mark": {"id": "m1", "kind": "note", "at": [500, 500], "text": "Hello from Prism", "color": "red", "size": "l"}},
+    {"type": "mark", "kind": "desktop", "seq": 2, "run": "r1", "mark": {"id": "m2", "kind": "checklist", "at": [100, 600],
+     "title": "Plan", "items": [{"text": "One", "done": True}, {"text": "Two", "done": False}]}},
+    {"type": "mark", "kind": "desktop", "seq": 3, "run": "r1",
+     "mark": {"id": "m3", "kind": "arrow", "at": [300, 300], "to": [400, 400], "color": "green"}},
+]
+
+
+def _fake_prism():
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, d):
+            b = json.dumps(d).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/api/computer/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for ev in BAR_EVENTS:
+                        self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                        self.wfile.flush()
+                    while not self.server.stopping:
+                        time.sleep(0.3)
+                except OSError:
+                    pass
+                return
+            self._json({"/api/computer": {"pilot": {"state": "idle", "kind": "desktop", "run": "r1", "events": 0}},
+                        "/api/computer/marks": {"marks": []}, "/api/settings": {"computer_speed": "balanced"},
+                        "/api/ping": {"ok": True}}.get(path, {}))
+
+        def do_POST(self):
+            self._json({"ok": True})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.stopping = False
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_windows_bar_draws_over_the_screen_and_lets_clicks_through(tmp_path):
+    import json
+    srv = _fake_prism()
+    out = tmp_path / "bar.json"
+    try:
+        r = subprocess.run([sys.executable, "-m", "prism.computer.overlay_win", "--base", f"http://127.0.0.1:{srv.server_port}",
+                            "--shortcut", "", "--selftest", str(out)], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    finally:
+        srv.stopping = True
+        srv.shutdown()
+    assert out.exists(), r.stdout + r.stderr
+    got = json.loads(out.read_text(encoding="utf-8"))
+    keep = os.environ.get("PRISM_TEST_ARTIFACTS")
+    if keep and Path(str(out) + ".png").exists():
+        Path(keep).mkdir(parents=True, exist_ok=True)
+        Image.open(str(out) + ".png").save(Path(keep) / "windows-bar.png")
+    assert got["mine"] and got["state"] == "running", got
+    assert got["marks"] == 3 and got["items"] >= 8, got
+    assert got["ink_ex"] & 0x20 and got["ink_ex"] & 0x80000, got  # the drawings: see-through and click-through
+    assert got["bar_ex"] & 0x80000 and not got["bar_ex"] & 0x20, got  # the orb: see-through around it, takes clicks
+    assert got["under_note"] != got["ink"], got  # a click on a drawing reaches the window underneath
+    img = Image.open(str(out) + ".png").convert("RGB")
+    W, H = got["size"]
+    assert img.size == (W, H), (img.size, got)
+    # the note's dark box is on the screen where the model put it, and the pill under the orb at the top
+    box = img.crop((W // 2 - 40, H // 2 - 10, W // 2 + 40, H // 2 + 10)).getcolors(10000)
+    dark = sum(n for n, (r, g, b) in box if r < 30 and g < 30 and b < 40)
+    assert dark > 200, f"no note box at the centre: {sorted(box, reverse=True)[:5]}"
+    bx, by, bw, bh = got["bar"]
+    top = img.crop((bx, by, bx + bw, by + bh)).getcolors(100000)
+    light = sum(n for n, (r, g, b) in top if r > 230 and g > 235 and b > 240)
+    assert light > 300, f"no pill at the top: {sorted(top, reverse=True)[:5]}"

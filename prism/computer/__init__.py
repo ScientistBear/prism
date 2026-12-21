@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import io
 import math
+import os
 import time
 
 from .. import system
@@ -30,6 +31,17 @@ NAMED_KEYS = {"ctrl", "alt", "shift", "super", "enter", "esc", "tab", "backspace
               "right", "home", "end", "pageup", "pagedown", "insert", "printscreen", "menu", "capslock",
               *(f"f{i}" for i in range(1, 13))}
 MODIFIERS = ("ctrl", "alt", "shift", "super")
+
+
+def bar_url(kind: str) -> str:
+    """Where Prism serves the Computer bar (web/overlay.html) for a screen; empty when it's turned off."""
+    from .. import config
+    port = os.environ.get("PRISM_PORT")
+    if not port or not config.get("computer_bar", True):
+        return ""
+    host = os.environ.get("PRISM_HOST") or "127.0.0.1"
+    host = "127.0.0.1" if host in ("0.0.0.0", "::", "localhost") else host
+    return f"http://{'[' + host + ']' if ':' in host else host}:{port}/static/overlay.html?kind={kind}"
 
 
 def parse_keys(combo: str) -> list[str]:

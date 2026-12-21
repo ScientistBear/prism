@@ -12,7 +12,7 @@ made of liquid glass.
 | **3D** | A picture of one object (or several views of it) becomes a textured 3D model (TRELLIS.2, Hi3D 1.0). Refine a model, preview it, and export it as GLB, OBJ, STL or PLY. |
 | **Speech** | Text to speech with **Breeze TTS 2** (English and Chinese, vocal events like (laugh)), **Qwen3-TTS** (10 languages, nine built-in voices, about twice real time) or **ZONOS3-Mini** (43 languages, 30 built-in voices, moods). Built-in described voices, "Describe a new voice…", a delivery direction, and cloned voices from a 5–20 s clip or any clip in the Gallery ("Use as voice"). |
 | **Sound** | Sound effects, one-shots, instrument parts and music from a description with **Stable Audio 3.0 Small SFX** (effects) and **Stable Audio 3.0 Medium** (music), through the same ComfyUI workflow, plus **MOSS-SoundEffect v2** (OpenMOSS, Apache-2.0, 48 kHz, up to 30 s, about 20 s a take) running outside ComfyUI from `../moss-tts`; the tab picks MOSS-SoundEffect for effects and one-shots and Medium for instruments and music, until you choose a model yourself: kind of sound, length up to 300 s, and an optional step where a small Qwen model polishes a short idea into a detailed prompt. Song models (ACE-Step, YuE) appear under Music once installed. Chat can make sounds too (`generate_sound`). |
-| **Computer** | A local vision model uses your computer with the mouse and keyboard while you watch it live: it clicks, types, scrolls, drags, opens apps and switches windows, says what it's doing at each step, and rings what it clicked on the live view. Tell it something mid-task and it takes that into account. **Move your mouse to take over** (it pauses; Resume carries on), or press **Meta+Shift+Esc** (Esc on Windows) or Stop. Before anything that sends, posts, buys, pays or deletes for good it stops and asks you (or before every step, or never, in its settings, with pointer speed, picture detail and model). **Practice screen** is a pretend desktop with Notes, Files, a Calculator and Mail, so you can see how a model copes without touching anything real. |
+| **Computer** | A local vision model uses your computer with the mouse and keyboard while you watch: it clicks, types, scrolls, drags, opens apps and switches windows. While your screen is shared, **Prism's bar** sits at the top of it: an orb with a pill saying what it's doing and a stop button. Click the orb or press **Ctrl+Space** to type a task right there (or tell it something mid-task); a glow follows its pointer and its clicks ripple. It can also **show instead of do**: notes, labels, arrows, circles, boxes and checklists it ticks off as it goes, drawn on your screen until it or you clears them. **Move your mouse to take over** (it pauses; Resume carries on), or press Stop, **Meta+Shift+Esc** (Esc twice on Windows). Before anything that sends, posts, buys, pays or deletes for good it asks you first (or before every step, or never). Settings: action speed (Deliberate, Balanced, Fast), custom instructions it always follows, the model, picture detail and the bar itself. **Practice screen** is a pretend desktop with Notes, Files, a Calculator and Mail, so you can see how a model copes without touching anything real. |
 | **Gallery** | Everything you've made, searchable by prompt, laid out left to right, newest first. Videos and 3D models stay still until you point at them. Open an item to save it, copy its prompt, animate, edit or remix it, ask the chat about it, or set it as your wallpaper. |
 | **Models** | One-click downloads. **Language**: the Ollama library (pick a size chip), any GGUF on Hugging Face (pick a quantisation, with a hint for whether it fits your GPU and RAM; gated repos show what to do on Hugging Face first, and qualities split into several files are marked, since Ollama can't download those) or pull by name. **Image & Video**: about 200 open models from ComfyUI's official workflows (MOSS Image, Qwen-Image, Z-Image, FLUX.2, Krea, LTX-2, MiniMax H3, Hunyuan…), each downloaded with the exact files it needs. Also a list of model files on disk and a downloads queue with speed and ETA. |
 | **Settings** | What the computer is doing (GPU and RAM meters, what's running with Stop buttons, what's holding video memory, Free all video memory), engines (start and stop Ollama and ComfyUI), appearance, default models and voice, context window, temperature, thinking, tool approvals, SearXNG, KV-cache precision, remote access, the cloud GPU, updates, Claude Code and memory. **Scan my computer** suggests models for your hardware (it also runs the first time you open Prism). The VRAM ring in the rail opens it. |
@@ -228,18 +228,28 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
     the pointer is (that's how a move of yours is noticed), lists windows, focuses them, and
     registers Meta+Shift+Esc.
   - *Windows*: screenshots with PIL, input with `SendInput` (text as Unicode key events), windows
-    from `EnumWindows`; a watcher thread notices your mouse and the Esc key.
+    from `EnumWindows`; a watcher thread notices your mouse and Esc pressed twice.
   - *Practice*: `practice.html` in a headless Chromium, driven over the DevTools protocol.
+
+  The bar on the screen is `web/overlay.html`, following the same event stream as the Computer
+  page. On Linux, `engines/screen_overlay.py` (host Python, GTK 3 + WebKitGTK + gtk-layer-shell)
+  shows it in a see-through layer above every window; the page tells it which parts take clicks
+  and the rest let clicks through, and it registers Ctrl+Space with KWin. On Windows,
+  `prism/computer/overlay_win.py` draws the same thing with tkinter in two always-on-top windows,
+  one click-through (`WS_EX_TRANSPARENT`) for the drawings. On the practice screen the page sits in
+  an iframe. The model's notes and drawings are part of its screenshots, so it can tick off its own
+  checklist; they are kept per screen (`GET /api/computer/marks`, `POST /api/computer/marks/clear`).
 
   `pilot.py` runs the loop: each step it sends the model one screenshot (1280 px wide, or 1600 for
   Sharp) with the pointer drawn on it, the window list and the last few rounds, and the model
   answers with tool calls (`click`, `type_text`, `press_keys`, `scroll`, `drag`, `open_app`,
-  `switch_window`, `point`, `ask_user`, `confirm`, `done`…). Coordinates are 0–1000 across and
+  `switch_window`, `point`, `note`, `draw`, `checklist`, `check_item`, `clear_marks`, `ask_user`,
+  `confirm`, `done`…), several at once when it can tell what will happen. Coordinates are 0–1000 across and
   down, which vision models place more accurately than pixels. Models without tool calling can
   write the same calls as text. Risky steps are caught twice: by the model (`confirm`) and by a
   check on what it's about to click or type. The pointer glides to its target (the speed is a
   setting), and before each move it checks whether you moved the mouse. The live view is an MJPEG
-  stream drawn on a canvas. With Smart VRAM swapping, a task frees ComfyUI's memory first, so the
+  stream drawn on a canvas (with the bar in it, so the page draws no rings of its own). With Smart VRAM swapping, a task frees ComfyUI's memory first, so the
   model runs fully on the GPU (about 3 s a step for a 35B-A3B model at IQ3 on 16 GB).
 - **Liquid glass.** `web/js/glass.js` models each panel as a slab of glass with a squircle bezel,
   computes the refraction through the bezel (Snell's law, n = 1.5) and bakes it into a displacement

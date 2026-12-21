@@ -103,7 +103,10 @@ DEFAULTS: dict = {
     "cloud_token": "",
     # Computer: an AI using the mouse and keyboard (prism/computer)
     "computer_model": "",          # a model that can see pictures; empty = the chat model if it can, else the first that can
-    "computer_speed": "normal",    # slow | normal | fast | instant: how the pointer glides and how fast it types
+    "computer_speed": "balanced",  # deliberate | balanced | fast (| instant): how the pointer glides and how fast it types
+    "computer_instructions": "",   # your standing instructions for it (how you like things done)
+    "computer_bar": True,          # show the Computer bar (orb, status, notes and drawings) on the screen it uses
+    "computer_shortcut": "Ctrl+Space",  # opens the bar's panel (KDE and Windows)
     "computer_confirm": "risky",   # risky (sending, buying, deleting for good) | every (each action) | never
     "computer_detail": "fast",     # fast (1280 px screenshots) | sharp (1600 px)
     "computer_think": False,       # let the model think before each step (slower)

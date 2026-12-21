@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import re
 import tempfile
 import time
 from pathlib import Path
 
 from .. import system
-from . import Screen, ScreenError, draw_pointer
+from . import Screen, ScreenError, bar_url, draw_pointer
 
 PAGE = Path(__file__).with_name("practice.html")
 APPS = {"notes": "notes", "notepad": "notes", "text editor": "notes", "files": "files", "file manager": "files",
@@ -84,9 +85,20 @@ class PracticeScreen(Screen):
             await cdp.send("Page.navigate", {"url": PAGE.as_uri()})
             await cdp.wait_for("Page.loadEventFired", 15)
             self.cdp = cdp
+            await self.show_bar()
             self.pointer = (w / 2, h / 2)
             self.touch()
             return await self.status()
+
+    async def show_bar(self):
+        """Put the Computer bar (its status, notes and drawings) over the pretend desktop, as on a real one.
+        It only shows things: clicks go through it to the page."""
+        url = bar_url("practice")
+        if url and self.cdp:
+            await self.eval("""(() => { if (document.getElementById('prism-bar')) return;
+                const f = document.createElement('iframe'); f.id = 'prism-bar'; f.src = %s; f.setAttribute('allowtransparency', 'true');
+                f.style.cssText = 'position:fixed;inset:0;width:100%%;height:100%%;border:0;pointer-events:none;z-index:2147483647;background:transparent;color-scheme:normal';
+                document.documentElement.appendChild(f); })()""" % json.dumps(url))
 
     async def disconnect(self):
         try:
@@ -103,7 +115,8 @@ class PracticeScreen(Screen):
         self.proc = self.ws = self.cdp = None
 
     async def status(self) -> dict:
-        return {"state": "live" if self.cdp else "idle", "size": list(self.size), "error": "", "windows": True, "how": "practice"}
+        return {"state": "live" if self.cdp else "idle", "size": list(self.size), "error": "", "windows": True, "how": "practice",
+                "bar": bool(self.cdp and bar_url("practice"))}
 
     def _need(self):
         if not self.cdp:
@@ -120,6 +133,7 @@ class PracticeScreen(Screen):
     async def reset(self):
         await self._need().send("Page.reload", {})
         await asyncio.sleep(0.6)
+        await self.show_bar()
 
     async def frame(self, fresh: float = 0.0) -> bytes:
         try:

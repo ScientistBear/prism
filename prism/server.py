@@ -1373,14 +1373,36 @@ async def computer_task(req: Request):
     return await _pilot().start(text[:4000], body.get("kind") or "desktop")
 
 
+@app.get("/api/computer/marks")
+async def computer_marks(kind: str = ""):
+    """The notes and drawings the model has put on a screen (the Computer bar draws them)."""
+    p = _pilot()
+    kind = "practice" if (kind or p.kind) == "practice" else "desktop"
+    return {"kind": kind, "marks": list(p.marks.get(kind, {}).values())}
+
+
+@app.post("/api/computer/marks/clear")
+async def computer_marks_clear(req: Request):
+    body = await req.json()
+    kind = "practice" if (body.get("kind") or _pilot().kind) == "practice" else "desktop"
+    ids = [str(i) for i in (body.get("ids") or [])][:200]
+    return {"cleared": _pilot().clear_marks(kind, ids or None)}
+
+
 @app.post("/api/computer/{action}")
 async def computer_control(action: str, req: Request):
     p = _pilot()
-    body = await req.json() if action == "answer" else {}
+    body = {}
+    if action in ("answer", "pause"):
+        try:
+            body = await req.json()
+        except ValueError:
+            body = {}
     if action == "stop":
         return {"ok": p.stop()}
     if action == "pause":
-        p.pause()
+        reason = str(body.get("reason") or "").strip()[:200]
+        p.pause(*([reason] if reason else []))
         return p.status()
     if action == "resume":
         p.do_resume()

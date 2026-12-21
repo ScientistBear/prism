@@ -3,8 +3,11 @@ import { html, useState, useEffect, useRef, useLayoutEffect, useStore, store, ap
 import { Glass, Button, IconButton, Segmented, Popover, Select, Field, Spinner } from './components.js';
 
 const SPEEDS = [
-  { value: 'slow', label: 'Slow' }, { value: 'normal', label: 'Normal' }, { value: 'fast', label: 'Fast' }, { value: 'instant', label: 'Instant' },
+  { value: 'deliberate', label: 'Deliberate', title: 'Moves slowly so you can follow every step' },
+  { value: 'balanced', label: 'Balanced' },
+  { value: 'fast', label: 'Fast', title: 'Quickest: the pointer jumps and text appears at once' },
 ];
+const SPEED_ALIAS = { slow: 'deliberate', normal: 'balanced', instant: 'fast' };
 const CONFIRM = [
   { value: 'risky', label: 'Risky steps', title: 'Sending, posting, buying and deleting for good wait for your OK' },
   { value: 'every', label: 'Every step', title: 'Every click and key press waits for your OK' },
@@ -16,10 +19,22 @@ const TOUCH = matchMedia('(hover: none) and (pointer: coarse)');
 const IDEAS = [
   'Open the calculator and work out 27 × 14',
   'Open Notes, write "Buy milk and eggs" and save it',
+  'Show me where the Mail app is and label every app on the desktop',
   'Send an email to sam@example.com saying "See you at noon"',
 ];
 const VERB = { click: 'Click', type_text: 'Type', press_keys: 'Keys', scroll: 'Scroll', drag: 'Drag', move: 'Point at', open_app: 'Open',
-  switch_window: 'Switch to', point: 'Show', wait: 'Wait', ask_user: 'Ask', confirm: 'Ask first', done: 'Done' };
+  switch_window: 'Switch to', point: 'Show', wait: 'Wait', ask_user: 'Ask', confirm: 'Ask first', done: 'Done', note: 'Note',
+  draw: 'Draw', checklist: 'Checklist', check_item: 'Tick', clear_marks: 'Clear the screen' };
+const ACT_ICON = { type_text: 'edit', press_keys: 'command', open_app: 'external', scroll: 'down', wait: 'clock', point: 'pin', note: 'chat',
+  draw: 'edit', checklist: 'layers', check_item: 'check', clear_marks: 'x' };
+const CURSOR = 'M2 1.5 L2 16.5 L6.2 12.6 L9 18.6 L11.6 17.4 L8.9 11.6 L14.6 11.4 Z';
+
+// The orb: Prism's mark for the AI at work (the same one the Computer bar shows on the screen).
+function Orb({ k = 1, state = 'idle' }) {
+  return html`<span class=${cls('cu-orb', state)} style=${`zoom:${k}`} aria-hidden="true">
+    <span class="petals"><i /><i /><i /><i /><i /></span><span class="core" />
+    <svg viewBox="0 0 18 20"><path d=${CURSOR} /></svg></span>`;
+}
 const isRemote = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 
 // The log, built from the pilot's events: tasks you gave, what it said and did, what it asked.
@@ -172,41 +187,45 @@ function LiveScreen({ kind, active, screen, lastAction, point, pilot }) {
   const src = live && active && visible ? `/api/computer/stream?kind=${kind}&w=${w}&fps=${fps}&b=${broken}` : '';
   const [size] = screen?.size || [0, 0];
   const working = pilot && ['running', 'starting', 'asking'].includes(pilot.state);
+  const rings = src && !screen?.bar;  // a screen with the Computer bar on it already shows these in the picture
   useStreamCanvas(src, canvas, () => setTimeout(() => setBroken((b) => b + 1), 1500));
   return html`<div ref=${stage} class="cu-stage"><div class=${cls('cu-screen', working && 'working')}
     style=${fit ? `width:${fit.width}px; height:${fit.height}px` : 'width:100%; aspect-ratio:16/9'}>
     ${src && html`<canvas ref=${canvas} class="cu-frame" role="img" aria-label="The screen, live" />`}
-    ${src && lastAction && lastAction.at && html`<div key=${lastAction.id} class=${cls('cu-mark', lastAction.name)}
+    ${rings && lastAction && lastAction.at && html`<div key=${lastAction.id} class=${cls('cu-mark', lastAction.name)}
       style=${`left:${lastAction.at[0] / 10}%; top:${lastAction.at[1] / 10}%`}>
       <span class="cu-ring" /><span class="cu-tag">${lastAction.label}</span></div>`}
-    ${src && lastAction?.to && html`<svg class="cu-drag" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+    ${rings && lastAction?.to && html`<svg class="cu-drag" viewBox="0 0 1000 1000" preserveAspectRatio="none">
       <line x1=${lastAction.at[0]} y1=${lastAction.at[1]} x2=${lastAction.to[0]} y2=${lastAction.to[1]} /></svg>`}
-    ${src && point && html`<div key=${point.k} class="cu-point" style=${`left:${point.at[0] / 10}%; top:${point.at[1] / 10}%`}>
+    ${rings && point && html`<div key=${point.k} class="cu-point" style=${`left:${point.at[0] / 10}%; top:${point.at[1] / 10}%`}>
       <span class="cu-ring big" /><span class="cu-tag">${point.note}</span></div>`}
     ${live && !src && html`<div class="cu-paused-view"><${Icon} name="eye" size=${22} /><span>The live view pauses while this page is hidden.</span></div>`}
     ${size > 0 && src && html`<div class="cu-res">${screen.size[0]}×${screen.size[1]}</div>`}
   </div></div>`;
 }
 
-function Connect({ kind, screen, available, onConnect, connecting }) {
+function Connect({ kind, screen, available, onConnect, connecting, shortcut }) {
   const desk = available?.desktop;
   if (kind === 'practice') {
     return html`<div class="cu-connect">
-      <div class="cu-connect-icon"><${Icon} name="shield" size=${28} /></div>
+      <div class="cu-hero"><${Orb} k=${1.7} /></div>
       <h3>Practice screen</h3>
       <p>A pretend desktop with Notes, Files, a Calculator and Mail. The AI uses it exactly as it would your real screen, so you can see
-        how a model copes without anything touching your own computer.</p>
+        how a model copes, and what it draws to show you things, without anything touching your own computer.</p>
       <${Button} icon="play" onClick=${onConnect} loading=${connecting}>Open the practice screen</${Button}>
     </div>`;
   }
   const asking = screen?.state === 'asking' || connecting;
+  const win = desk?.how === 'windows';
   return html`<div class="cu-connect">
-    <div class="cu-connect-icon"><${Icon} name="monitor" size=${28} /></div>
-    <h3>Let an AI use this computer</h3>
-    <p>It sees your screen live and moves the mouse and types, one step at a time, while you watch. Move your mouse at any time to take over.
+    <div class="cu-hero"><${Orb} k=${1.7} /></div>
+    <h3>Prism can use this computer</h3>
+    <p>Share your screen and Prism's bar appears at the top of it. Tell it what to do (${shortcut || 'click the orb'}), and it works
+      right there with its own pointer while you watch, or draws notes, arrows and checklists to show you how.</p>
+    <p class="cu-small">Move your mouse to take over at any time; ${win ? 'press Esc twice' : 'press the stop button in the bar'} to stop.
       Anything that sends, buys or deletes for good waits for your OK.</p>
     ${desk && !desk.ok ? html`<p class="cu-warn"><${Icon} name="alert" size=${15} /> ${desk.why}</p>` : html`
-      <${Button} icon="monitor" onClick=${onConnect} loading=${asking}>${asking ? 'Waiting for your OK…' : 'Share my screen with Prism'}</${Button}>
+      <${Button} variant="primary" icon="monitor" onClick=${onConnect} loading=${asking}>${asking ? 'Waiting for your OK…' : 'Share my screen with Prism'}</${Button}>
       ${desk?.how === 'portal' && html`<p class="cu-small">${asking
         ? 'Your desktop is asking whether to allow remote control: choose Allow (tick “remember” so it doesn’t ask again).'
         : 'The first time, your desktop asks whether to allow remote control. While it’s on, the desktop shows a remote-control indicator.'}</p>`}`}
@@ -220,6 +239,8 @@ function SettingsPop({ settings, models }) {
     store.set({ settings: next });
   };
   const vision = (models || []).filter((m) => m.vision);
+  const [instr, setInstr] = useState(settings?.computer_instructions || '');
+  useEffect(() => setInstr(settings?.computer_instructions || ''), [settings?.computer_instructions]);
   const cur = settings?.computer_model || '';
   const opts = [{ value: '', label: 'Automatic', hint: 'The chat model if it can see, else the first that can' },
     ...vision.map((m) => ({ value: m.name, label: m.name.split('/').pop(), hint: [m.params, m.quant].filter(Boolean).join(' · ') }))];
@@ -227,12 +248,20 @@ function SettingsPop({ settings, models }) {
     <div class="cu-settings">
       <${Field} label="Model" hint=${vision.length ? 'It has to be able to see pictures' : 'No installed model can see pictures yet: download one from Models'}>
         <${Select} value=${cur} options=${opts} onChange=${(v) => save({ computer_model: v })} width=${320} /></${Field}>
-      <${Field} label="Pointer speed" hint="Slower is easier to follow; Instant is quickest">
-        <${Segmented} size="sm" value=${settings?.computer_speed || 'normal'} options=${SPEEDS} onChange=${(v) => save({ computer_speed: v })} /></${Field}>
+      <${Field} label="Action speed" hint="How the pointer moves and how fast it types">
+        <${Segmented} size="sm" value=${SPEED_ALIAS[settings?.computer_speed] || settings?.computer_speed || 'balanced'} options=${SPEEDS}
+          onChange=${(v) => save({ computer_speed: v })} /></${Field}>
+      <${Field} label="Custom instructions" hint="How you like things done; it follows these every time">
+        <textarea class="cu-instr" rows="3" maxlength="2000" placeholder="e.g. Use Firefox for the web. Ask before closing any window."
+          value=${instr} onInput=${(e) => setInstr(e.target.value)}
+          onBlur=${() => { if (instr !== (settings?.computer_instructions || '')) save({ computer_instructions: instr }); }} /></${Field}>
       <${Field} label="Ask before" hint="Steps that wait for you to say yes">
         <${Segmented} size="sm" value=${settings?.computer_confirm || 'risky'} options=${CONFIRM} onChange=${(v) => save({ computer_confirm: v })} /></${Field}>
       <${Field} label="Screenshots" hint="Sharp reads small text better but each step takes longer">
         <${Segmented} size="sm" value=${settings?.computer_detail || 'fast'} options=${DETAIL} onChange=${(v) => save({ computer_detail: v })} /></${Field}>
+      <${Field} label="Computer bar" hint="The orb, its status and its drawings on the screen it uses">
+        <${Segmented} size="sm" value=${settings?.computer_bar === false ? 'off' : 'on'} options=${[{ value: 'on', label: 'Show' }, { value: 'off', label: 'Hide' }]}
+          onChange=${(v) => save({ computer_bar: v === 'on' })} /></${Field}>
       <${Field} label="Think before each step" hint="Slower, sometimes smarter">
         <${Segmented} size="sm" value=${settings?.computer_think ? 'on' : 'off'} options=${[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
           onChange=${(v) => save({ computer_think: v === 'on' })} /></${Field}>
@@ -284,7 +313,7 @@ function Log({ items, kind, onIdea }) {
         <div class="cu-say">${it.text.trim() || (it.busy ? html`<span class="muted">Looking at the screen…</span>` : html`<span class="muted">Step ${it.n}</span>`)}
           ${it.busy && html` <${Spinner} size=${12} />`}</div>
         ${it.actions.length > 0 && html`<div class="cu-acts">${it.actions.map((a) => html`<span class=${cls('cu-act', a.ok === false && 'bad', a.ok === null && 'now')}
-          title=${a.result || ''}><${Icon} name=${{ type_text: 'edit', press_keys: 'command', open_app: 'external', scroll: 'down', wait: 'clock', point: 'pin' }[a.name] || 'pointer'} size=${12} />${a.label}</span>`)}</div>`}
+          title=${a.result || ''}><${Icon} name=${ACT_ICON[a.name] || 'pointer'} size=${12} />${a.label}</span>`)}</div>`}
       </div>`;
     })}
   </div>`;
@@ -361,6 +390,14 @@ export function ComputerView({ active }) {
   }, [lastP?.seq]);
 
   const live = screen?.state === 'live';
+  const sayNow = (() => {  // what it says it's doing now, as the bar on the screen shows it
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.k === 'step' && it.text.trim()) return it.text.trim().replace(/\s+/g, ' ').slice(0, 90);
+      if (it.k === 'task' || it.k === 'end') return '';
+    }
+    return '';
+  })();
   const stateText = !pilot ? '' : {
     idle: live ? (kind === 'practice' ? 'Practice screen ready' : 'Your screen is shared with Prism') : 'Not connected',
     starting: 'Starting…', running: `Working · step ${pilot.steps}`, asking: 'Waiting for your answer', paused: 'Paused',
@@ -370,7 +407,12 @@ export function ComputerView({ active }) {
 
   return html`<div class="page computer-page">
     <${Glass} class="page-head" bezel=${18}>
-      <h2>Computer</h2><span class=${cls('sub', working && 'cu-live-dot')}>${stateText}</span>
+      <h2>Computer</h2>
+      <span class=${cls('cu-pill', working && pilot.state, working && 'on')}>
+        <${Orb} k=${0.42} state=${!working ? 'idle' : pilot.state === 'running' || pilot.state === 'starting' ? 'working' : pilot.state} />
+        <span class="cu-pill-t">${working && pilot.state === 'running' && sayNow ? sayNow : stateText}</span>
+        ${working && html`<button class="cu-pill-stop" title="Stop" onClick=${() => control('stop')}><i /></button>`}
+      </span>
       <div class="grow" />
       <${Segmented} size="sm" value=${kind} onChange=${pickKind} options=${KINDS} />
       ${live && html`<${IconButton} icon="x" title=${kind === 'practice' ? 'Close the practice screen' : 'Stop sharing the screen'} onClick=${disconnect} />`}
@@ -380,11 +422,11 @@ export function ComputerView({ active }) {
       <div class="cu-main">
         ${live ? html`<${LiveScreen} kind=${kind} active=${active} screen=${screen} lastAction=${lastAction} point=${point} pilot=${pilot} />`
           : html`<${Glass} class="cu-screen cu-empty" bezel=${20}><${Connect} kind=${kind} screen=${screen} available=${info?.available}
-              onConnect=${connect} connecting=${connecting} /></${Glass}>`}
+              onConnect=${connect} connecting=${connecting} shortcut=${settings?.computer_shortcut} /></${Glass}>`}
         ${working && pilot.kind === kind && html`<div class=${cls('cu-banner', pilot.state)}>
           <span class="cu-pulse" />
           <span>${pilot.state === 'paused' ? (pilot.pause_reason || 'Paused') : kind === 'practice' ? 'The AI is using the practice screen.' : `The AI is using your computer. ${
-            (info?.available?.desktop?.how === 'windows') ? 'Move your mouse to take over, or press Esc to stop.' : 'Move your mouse to take over, or press Meta+Shift+Esc to stop.'}`}</span>
+            (info?.available?.desktop?.how === 'windows') ? 'Move your mouse to take over, or press Esc twice to stop.' : 'Move your mouse to take over, or press Meta+Shift+Esc to stop.'}`}</span>
           <div class="grow" />
           ${pilot.state === 'paused' ? html`<${Button} size="sm" icon="play" onClick=${() => control('resume')}>Resume</${Button}>`
             : html`<${Button} size="sm" icon="pause" onClick=${() => control('pause')}>Pause</${Button}>`}
@@ -393,7 +435,9 @@ export function ComputerView({ active }) {
       </div>
       <${Glass} class="cu-side" bezel=${20}>
         <div class="cu-side-head"><b>${modelName || 'Pick a model'}</b>
-          ${items.length > 0 && !working && html`<button class="link-btn" onClick=${clear}>Clear</button>`}</div>
+          <span class="cu-side-acts">
+            ${live && html`<button class="link-btn" title="Take its notes and drawings off the screen" onClick=${() => api.post('/api/computer/marks/clear', { kind })}>Clear marks</button>`}
+            ${items.length > 0 && !working && html`<button class="link-btn" onClick=${clear}>Clear log</button>`}</span></div>
         <${Log} items=${items} kind=${kind} onIdea=${(t) => { setText(t); ta.current?.focus(); }} />
         <div class="cu-composer">
           <textarea ref=${ta} rows="1" value=${text} placeholder=${working ? 'Tell it something while it works…' : 'What should it do?'}
