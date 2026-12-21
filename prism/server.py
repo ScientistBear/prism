@@ -93,6 +93,10 @@ async def lifespan(app: FastAPI):
     tts.stop()
     from . import sfx
     sfx.stop()
+    from . import computer
+    from .computer.pilot import pilot
+    pilot.stop()
+    await computer.close_all()
 
 
 app = FastAPI(title="Prism", lifespan=lifespan)
@@ -1313,6 +1317,136 @@ async def chat_compact(cid: str):
 async def run_approve(run_id: str, req: Request):
     body = await req.json()
     return {"ok": agent.answer_approval(run_id, body.get("id"), body.get("decision", "deny"))}
+
+
+# ---------------------------------------------------------------- computer (an AI using the mouse and keyboard)
+
+def _pilot():
+    from .computer.pilot import pilot
+    return pilot
+
+
+def _screen(kind: str | None):
+    from . import computer
+    return computer.get(kind or _pilot().kind)
+
+
+@app.get("/api/computer")
+async def computer_status(kind: str = ""):
+    from . import computer
+    p = _pilot()
+    kind = kind or p.kind
+    try:
+        scr = await _screen(kind).status()
+    except Exception as e:  # noqa: BLE001
+        scr = {"state": "idle", "error": str(e)}
+    return {"pilot": p.status(), "screen": {**scr, "kind": kind}, "available": computer.available()}
+
+
+@app.post("/api/computer/connect")
+async def computer_connect(req: Request):
+    from .computer import ScreenError
+    body = await req.json()
+    kind = body.get("kind") or "desktop"
+    try:
+        return {"screen": {**await _screen(kind).connect(), "kind": kind}}
+    except ScreenError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/computer/disconnect")
+async def computer_disconnect(req: Request):
+    body = await req.json()
+    kind = body.get("kind") or _pilot().kind
+    if _pilot().busy() and _pilot().kind == kind:
+        _pilot().stop()
+    await _screen(kind).disconnect()
+    return {"ok": True}
+
+
+@app.post("/api/computer/task")
+async def computer_task(req: Request):
+    body = await req.json()
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "Say what to do")
+    return await _pilot().start(text[:4000], body.get("kind") or "desktop")
+
+
+@app.post("/api/computer/{action}")
+async def computer_control(action: str, req: Request):
+    p = _pilot()
+    body = await req.json() if action == "answer" else {}
+    if action == "stop":
+        return {"ok": p.stop()}
+    if action == "pause":
+        p.pause()
+        return p.status()
+    if action == "resume":
+        p.do_resume()
+        return p.status()
+    if action == "answer":
+        return {"ok": p.answer(str(body.get("id") or ""), body.get("value"))}
+    if action == "clear":
+        return {"run": p.clear()}
+    raise HTTPException(404)
+
+
+@app.get("/api/computer/log")
+async def computer_log(since: int = 0):
+    """The pilot's events as JSON (for the MCP server, which can't follow an event stream)."""
+    log_ = _pilot().log
+    return {"run": log_.id, "events": log_.events[max(0, since):], "next": len(log_.events), "pilot": _pilot().status()}
+
+
+@app.get("/api/computer/events")
+async def computer_events(run: str = "", start: int = 0):
+    log_ = _pilot().log
+    return sse(log_.stream(start if run == log_.id else 0))
+
+
+@app.get("/api/computer/frame.jpg")
+async def computer_frame(kind: str = "", w: int = 0):
+    from .computer import ScreenError, resize_jpeg
+    scr = _screen(kind)
+    try:
+        data = await scr.frame()
+    except ScreenError as e:
+        raise HTTPException(409, str(e))
+    if w:
+        data, _ = await asyncio.to_thread(resize_jpeg, data, max(160, min(w, 2560)), 78)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/computer/stream")
+async def computer_stream(request: Request, kind: str = "", w: int = 1280, fps: float = 8):
+    """The screen, live, as an MJPEG stream an <img> can show."""
+    from .computer import ScreenError, resize_jpeg
+    scr = _screen(kind)
+    gap = 1 / max(0.5, min(fps, 15))
+    side = max(160, min(w, 2560))
+
+    async def frames():
+        # each picture is followed at once by the next boundary: browsers only draw a part once they see where it ends
+        yield b"--frame\r\n"
+        last, sent = None, 0.0
+        while not await request.is_disconnected():
+            t = time.time()
+            try:
+                data = await scr.frame()
+            except ScreenError:
+                await asyncio.sleep(1)
+                if (await scr.status()).get("state") != "live":
+                    return
+                continue
+            if data != last or t - sent > 5:  # a still screen isn't sent again, except now and then to keep the line open
+                last, sent = data, t
+                small, _ = await asyncio.to_thread(resize_jpeg, data, side, 76)
+                yield (b"Content-Type: image/jpeg\r\nContent-Length: " + str(len(small)).encode()
+                       + b"\r\n\r\n" + small + b"\r\n--frame\r\n")
+            await asyncio.sleep(max(0.01, gap - (time.time() - t)))
+    return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 # ---------------------------------------------------------------- memory

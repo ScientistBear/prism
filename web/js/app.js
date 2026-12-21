@@ -14,6 +14,7 @@ const views = {
   chat: () => import('./chat.js').then((m) => m.ChatView),
   code: () => import('./code.js').then((m) => m.CodeView),
   image: media, video: media, '3d': media, speech: media, sound: media,
+  computer: () => import('./computer.js').then((m) => m.ComputerView),
   gallery: () => import('./gallery.js').then((m) => m.GalleryView),
   models: () => import('./models.js').then((m) => m.ModelsView),
   settings: () => import('./settings.js').then((m) => m.SettingsView),
@@ -62,6 +63,7 @@ const NAV = [
   { view: '3d', icon: 'box', label: '3D' },
   { view: 'speech', icon: 'wave', label: 'Speech' },
   { view: 'sound', icon: 'speaker', label: 'Sound' },
+  { view: 'computer', icon: 'pointer', label: 'Computer' },
   { view: 'gallery', icon: 'grid', label: 'Gallery' },
   { view: 'models', icon: 'layers', label: 'Models' },
 ];

@@ -113,10 +113,13 @@ class CDP:
     async def _read(self):
         async for raw in self.ws:
             msg = json.loads(raw)
-            if "id" in msg and msg["id"] in self.waiting:
-                self.waiting.pop(msg["id"]).set_result(msg)
+            if "id" in msg:
+                fut = self.waiting.pop(msg["id"], None)
+                if fut and not fut.done():  # a caller that gave up (timed out, or its request was cancelled) has a done future
+                    fut.set_result(msg)
             elif "method" in msg:
                 self.events.append(msg)
+                del self.events[:-500]
                 for f in list(self.listeners):
                     f(msg)
 
@@ -127,8 +130,11 @@ class CDP:
         msg = {"id": self.n, "method": method, "params": params or {}}
         if session and self.session:
             msg["sessionId"] = self.session
-        await self.ws.send(json.dumps(msg))
-        r = await asyncio.wait_for(fut, timeout)
+        try:
+            await self.ws.send(json.dumps(msg))
+            r = await asyncio.wait_for(fut, timeout)
+        finally:
+            self.waiting.pop(msg["id"], None)
         if "error" in r:
             raise RuntimeError(f"{method}: {r['error'].get('message')}")
         return r.get("result", {})

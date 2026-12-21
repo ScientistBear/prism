@@ -2,7 +2,8 @@
 """Prism as an MCP server: lets Claude Code (or any MCP client) use the models on this computer.
 
 Tools: make and edit images, make videos (also endless ones), edit videos, make, refine and export
-3D models, speech, sound and music, upscaling and background removal, and local agents: Prism chats
+3D models, speech, sound and music, upscaling and background removal, the computer (a local model using the
+desktop with the mouse and keyboard), and local agents: Prism chats
 that work on a task by themselves with the local language model (subagents that run on your GPU).
 
 It talks to Prism's own API (Prism must be running). Register it with Claude Code:
@@ -499,6 +500,60 @@ def t_agent_stop(a, progress):
     return [{"type": "text", "text": _agent_report(a["agent_id"])}]
 
 
+def _screen_image(kind: str) -> dict | None:
+    with api() as c:
+        r = c.get("/api/computer/frame.jpg", params={"kind": kind, "w": 1280}, timeout=30)
+    if r.status_code != 200:
+        return None
+    return {"type": "image", "data": base64.b64encode(r.content).decode(), "mimeType": "image/jpeg"}
+
+
+def t_see_screen(a, progress):
+    kind = a.get("screen") or "desktop"
+    st = get("/api/computer", kind=kind)["screen"]
+    if st.get("state") != "live":
+        post("/api/computer/connect", {"kind": kind}, timeout=200)  # the first time, the desktop asks the user
+    img = _screen_image(kind)
+    if not img:
+        raise ToolError("Couldn't get a picture of the screen.")
+    return [img]
+
+
+def t_use_computer(a, progress):
+    kind = a.get("screen") or "desktop"
+    since = get("/api/computer/log")["next"]
+    p = post("/api/computer/task", {"text": a["task"], "kind": kind})
+    if p.get("state") not in ("starting", "running"):
+        raise ToolError("Prism is already using that computer for another task.")
+    lines, outcome, t0, timeout = [], None, time.time(), a.get("timeout") or 900
+    while time.time() - t0 < timeout:
+        time.sleep(1.5)
+        r = get("/api/computer/log", since=since)
+        since = r["next"]
+        for ev in r["events"]:
+            if ev["type"] == "action" and ev.get("label"):
+                lines.append(f"- {ev['label']}")
+            elif ev["type"] == "ask":
+                lines.append(f"- waiting for the user in Prism's Computer page: {ev['text']}")
+                progress(min(0.95, (time.time() - t0) / timeout), "waiting for the user's OK in Prism")
+            elif ev["type"] in ("error", "notice"):
+                lines.append(f"- ({ev['text']})")
+            elif ev["type"] == "end":
+                outcome = ev
+        if outcome:
+            break
+        progress(min(0.95, (time.time() - t0) / timeout), f"step {r['pilot'].get('steps', 0)}")
+    if not outcome:
+        post("/api/computer/stop")
+        raise ToolError(f"It hadn't finished after {timeout} s, so it was stopped. What it did:\n" + "\n".join(lines[-40:]))
+    text = f"{outcome['outcome'].capitalize()} after {outcome.get('steps', 0)} steps: {outcome.get('summary') or ''}\nWhat it did:\n" + "\n".join(lines[-60:])
+    out = [{"type": "text", "text": text}]
+    img = _screen_image(kind)
+    if img:
+        out.append(img)
+    return out
+
+
 def obj(props: dict, required: list | None = None) -> dict:
     return {"type": "object", "properties": props, **({"required": required} if required else {})}
 
@@ -574,13 +629,22 @@ TOOLS = [
     ("local_agent", "Check on a local agent, or send it a follow-up message, and get its latest reply.",
      obj({"agent_id": S, "message": S, "wait": WAIT, "timeout": TIMEOUT}, ["agent_id"]), t_agent_message),
     ("stop_local_agent", "Stop a local agent that's working.", obj({"agent_id": S}, ["agent_id"]), t_agent_stop),
+    ("use_computer", "Have Prism's local vision model do a task on this computer's desktop with the mouse and keyboard, step by step, "
+     "while the user can watch in Prism's Computer page (or on a pretend practice screen). Anything that sends, buys or deletes for good "
+     "waits for the user's OK there; moving the mouse pauses it. Returns what it did and a picture of the screen at the end.",
+     obj({"task": {**S, "description": "What to do, in plain words."},
+          "screen": {"type": "string", "enum": ["desktop", "practice"], "description": "desktop (default) or the practice screen."},
+          "timeout": TIMEOUT}, ["task"]), t_use_computer),
+    ("see_screen", "A picture of this computer's screen right now (or of the practice screen). The first time, the desktop asks the user to allow it.",
+     obj({"screen": {"type": "string", "enum": ["desktop", "practice"]}}), t_see_screen),
 ]
 BY_NAME = {t[0]: t for t in TOOLS}
 
 # MCP tool annotations: agents (Codex, for one) let read-only tools run without asking each time.
 # Nothing here deletes anything, and everything runs on this computer (closed world).
-READ_ONLY = {"prism_status", "list_voices", "check_job", "list_gallery"}
-TITLES = {"prism_status": "Prism status", "check_job": "Check a Prism job", "list_gallery": "Prism gallery", "list_voices": "Prism voices"}
+READ_ONLY = {"prism_status", "list_voices", "check_job", "list_gallery", "see_screen"}
+TITLES = {"prism_status": "Prism status", "check_job": "Check a Prism job", "list_gallery": "Prism gallery", "list_voices": "Prism voices",
+          "use_computer": "Use the computer", "see_screen": "See the screen"}
 
 
 def annotations(name: str) -> dict:
@@ -593,7 +657,8 @@ def annotations(name: str) -> dict:
     return a
 
 INSTRUCTIONS = ("Prism runs AI models on this computer's GPU: pictures, picture edits, video (with sound), endless video, video edits, 3D models "
-                "with export, speech, sound and music, and local language-model agents. Call prism_status first to see what's installed. "
+                "with export, speech, sound and music, local language-model agents, and use_computer (a local model using the desktop with the "
+                "mouse and keyboard). Call prism_status first to see what's installed. "
                 "Results are files in Prism's gallery; pass save_to to also copy them into a project. Long jobs (video, 3D) take minutes: "
                 "use wait=false and check_job to do other work meanwhile. One job runs on the GPU at a time; others queue.")
 

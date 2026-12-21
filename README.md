@@ -12,6 +12,7 @@ made of liquid glass.
 | **3D** | A picture of one object (or several views of it) becomes a textured 3D model (TRELLIS.2, Hi3D 1.0). Refine a model, preview it, and export it as GLB, OBJ, STL or PLY. |
 | **Speech** | Text to speech with **Breeze TTS 2** (English and Chinese, vocal events like (laugh)), **Qwen3-TTS** (10 languages, nine built-in voices, about twice real time) or **ZONOS3-Mini** (43 languages, 30 built-in voices, moods). Built-in described voices, "Describe a new voice…", a delivery direction, and cloned voices from a 5–20 s clip or any clip in the Gallery ("Use as voice"). |
 | **Sound** | Sound effects, one-shots, instrument parts and music from a description with **Stable Audio 3.0 Small SFX** (effects) and **Stable Audio 3.0 Medium** (music), through the same ComfyUI workflow, plus **MOSS-SoundEffect v2** (OpenMOSS, Apache-2.0, 48 kHz, up to 30 s, about 20 s a take) running outside ComfyUI from `../moss-tts`; the tab picks MOSS-SoundEffect for effects and one-shots and Medium for instruments and music, until you choose a model yourself: kind of sound, length up to 300 s, and an optional step where a small Qwen model polishes a short idea into a detailed prompt. Song models (ACE-Step, YuE) appear under Music once installed. Chat can make sounds too (`generate_sound`). |
+| **Computer** | A local vision model uses your computer with the mouse and keyboard while you watch it live: it clicks, types, scrolls, drags, opens apps and switches windows, says what it's doing at each step, and rings what it clicked on the live view. Tell it something mid-task and it takes that into account. **Move your mouse to take over** (it pauses; Resume carries on), or press **Meta+Shift+Esc** (Esc on Windows) or Stop. Before anything that sends, posts, buys, pays or deletes for good it stops and asks you (or before every step, or never, in its settings, with pointer speed, picture detail and model). **Practice screen** is a pretend desktop with Notes, Files, a Calculator and Mail, so you can see how a model copes without touching anything real. |
 | **Gallery** | Everything you've made, searchable by prompt, laid out left to right, newest first. Videos and 3D models stay still until you point at them. Open an item to save it, copy its prompt, animate, edit or remix it, ask the chat about it, or set it as your wallpaper. |
 | **Models** | One-click downloads. **Language**: the Ollama library (pick a size chip), any GGUF on Hugging Face (pick a quantisation, with a hint for whether it fits your GPU and RAM; gated repos show what to do on Hugging Face first, and qualities split into several files are marked, since Ollama can't download those) or pull by name. **Image & Video**: about 200 open models from ComfyUI's official workflows (MOSS Image, Qwen-Image, Z-Image, FLUX.2, Krea, LTX-2, MiniMax H3, Hunyuan…), each downloaded with the exact files it needs. Also a list of model files on disk and a downloads queue with speed and ETA. |
 | **Settings** | What the computer is doing (GPU and RAM meters, what's running with Stop buttons, what's holding video memory, Free all video memory), engines (start and stop Ollama and ComfyUI), appearance, default models and voice, context window, temperature, thinking, tool approvals, SearXNG, KV-cache precision, remote access, the cloud GPU, updates, Claude Code and memory. **Scan my computer** suggests models for your hardware (it also runs the first time you open Prism). The VRAM ring in the rail opens it. |
@@ -91,7 +92,10 @@ a copy with changes of its own is never overwritten.
 
 `mcp/prism_mcp.py` is an MCP server that gives coding agents Prism's models: make and edit
 pictures, video (with sound), endless video and video edits, 3D models with export, speech and
-sound, and local agents (Prism chats with their own model and workspace, optionally with a `/goal`).
+sound, local agents (Prism chats with their own model and workspace, optionally with a `/goal`),
+and the computer: `use_computer` hands a task to the Computer tab's local model (you watch and
+approve risky steps in Prism, as usual) and returns what it did with a picture of the end result;
+`see_screen` returns a picture of the screen.
 Prism has to be running. Results are saved in the gallery, and `save_to` also copies them into your
 project. Set `PRISM_URL` if Prism isn't at http://127.0.0.1:8420.
 
@@ -215,6 +219,28 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
   "(your workflow)".
 - **Speech engines.** Each speech model runs as its own small server that Prism starts on the host when needed: Breeze's `breeze_infer.api` (from `../breeze-tts`, port 7861, about 7.7 GB of VRAM) or `engines/qwen3_tts_server.py` with `../qwen3-tts/.venv` (port 7862; its CustomVoice, VoiceDesign and Base models load on demand, two at a time, about 4.5 GB each). Only one runs at a time; it stops when chat, image or video work needs the card, or after 10 idle minutes. Long text is spoken in passages of about 15 s; a described voice is kept steady by cloning the first passage.
 - **MOSS-SoundEffect.** `prism/sfx.py` starts `engines/moss_sfx_server.py` with `../moss-tts/moss_soundeffect_v2/.venv` (port 7863) when a sound is asked for and adds it to the catalog as one more Sound model, so jobs, progress and the Gallery work as for ComfyUI. As shipped it keeps its DiT in float32 and runs out of memory on 16 GB; the server casts the DiT weights to bf16 and turns on the pipeline's own CPU offloading (peak about 10.6 GB).
+- **Computer.** `prism/computer/` has one screen per kind behind the same small interface (a
+  picture of the screen, pointer moves, buttons, scrolling, keys, text, windows, opening apps):
+  - *Linux (Wayland, KDE)*: `engines/screen_portal.py` runs on the host with its system Python.
+    It asks the desktop's RemoteDesktop and ScreenCast portals for the screen (a PipeWire stream,
+    read with GStreamer) and for pointer and keyboard input. The first time, the desktop asks you
+    to allow it; the answer is kept, so it doesn't ask again. A small KWin script reports where
+    the pointer is (that's how a move of yours is noticed), lists windows, focuses them, and
+    registers Meta+Shift+Esc.
+  - *Windows*: screenshots with PIL, input with `SendInput` (text as Unicode key events), windows
+    from `EnumWindows`; a watcher thread notices your mouse and the Esc key.
+  - *Practice*: `practice.html` in a headless Chromium, driven over the DevTools protocol.
+
+  `pilot.py` runs the loop: each step it sends the model one screenshot (1280 px wide, or 1600 for
+  Sharp) with the pointer drawn on it, the window list and the last few rounds, and the model
+  answers with tool calls (`click`, `type_text`, `press_keys`, `scroll`, `drag`, `open_app`,
+  `switch_window`, `point`, `ask_user`, `confirm`, `done`…). Coordinates are 0–1000 across and
+  down, which vision models place more accurately than pixels. Models without tool calling can
+  write the same calls as text. Risky steps are caught twice: by the model (`confirm`) and by a
+  check on what it's about to click or type. The pointer glides to its target (the speed is a
+  setting), and before each move it checks whether you moved the mouse. The live view is an MJPEG
+  stream drawn on a canvas. With Smart VRAM swapping, a task frees ComfyUI's memory first, so the
+  model runs fully on the GPU (about 3 s a step for a 35B-A3B model at IQ3 on 16 GB).
 - **Liquid glass.** `web/js/glass.js` models each panel as a slab of glass with a squircle bezel,
   computes the refraction through the bezel (Snell's law, n = 1.5) and bakes it into a displacement
   map. An SVG filter applies that map to whatever is behind the panel through `backdrop-filter`.
@@ -237,6 +263,8 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
 The suite covers the downloader (multi-connection, single stream, resume) against a local server,
 the template converter over every official template, file-edit tools, path containment, chat
 history reconstruction, the test and browser tools, the RunPod client (against a fake RunPod),
-self-updating (against a throwaway git remote) and what a borrowing computer can and can't reach.
+self-updating (against a throwaway git remote), what a borrowing computer can and can't reach,
+and the Computer tab: key names, the model's coordinates, asking before risky steps, taking over,
+stopping, and real clicks and typing on the practice screen (on Windows, also on a real window).
 `tests/smoke.py <address>` tries a running Prism's main pages and Quit; GitHub Actions runs
 all of it on Linux and Windows.

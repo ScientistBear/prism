@@ -1263,3 +1263,96 @@ a.rail-meter:hover { background: var(--tint); }
 .lend-users .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; }
 .lend-users .dot.ok { background: var(--ok, #3ccf8e); }
 .lend-users small { color: var(--text-3); }
+
+/* ------------------------------------------------------------------ Computer (an AI using the mouse and keyboard) */
+.cu-body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--gap); overflow: hidden; padding-bottom: 4px; }
+.cu-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.cu-stage { flex: 1; min-height: 0; display: grid; place-items: center; }
+.cu-screen { position: relative; border-radius: var(--r-xl); overflow: hidden; background: #05060b; flex: none;
+  box-shadow: 0 0 0 1px var(--line), 0 24px 60px -30px var(--shade); transition: box-shadow .4s; }
+.cu-screen.working { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 40px -8px color-mix(in srgb, var(--accent) 60%, transparent); }
+.cu-screen.cu-empty { background: var(--glass-bg); flex: 1; min-height: 380px; display: grid; place-items: center; }
+.cu-frame { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+.cu-res { position: absolute; right: 10px; top: 8px; font-size: 11px; color: rgba(255, 255, 255, .7); background: rgba(0, 0, 0, .5); padding: 2px 7px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.cu-screen:hover .cu-res { opacity: 1; }
+.cu-paused-view { position: absolute; inset: 0; display: grid; place-content: center; gap: 8px; justify-items: center; color: rgba(255, 255, 255, .6); font-size: 13px; }
+.cu-mark, .cu-point { position: absolute; width: 0; height: 0; pointer-events: none; }
+.cu-ring { position: absolute; left: -16px; top: -16px; width: 32px; height: 32px; border-radius: 50%; border: 2.5px solid var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); animation: cuRipple 1.1s ease-out both; }
+.cu-ring.big { left: -28px; top: -28px; width: 56px; height: 56px; border-color: var(--warn); box-shadow: 0 0 0 5px color-mix(in srgb, var(--warn) 25%, transparent); animation: cuPulse 1.2s ease-in-out infinite; }
+.cu-tag { position: absolute; left: 22px; top: 14px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600;
+  color: #fff; background: color-mix(in srgb, var(--accent) 82%, #000); padding: 4px 10px; border-radius: 10px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); animation: cuIn .25s ease-out both; }
+.cu-point .cu-tag { background: color-mix(in srgb, var(--warn) 85%, #000); color: #1b1400; left: 34px; top: 20px; }
+.cu-drag { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cu-drag line { stroke: var(--accent); stroke-width: 3; stroke-dasharray: 8 6; vector-effect: non-scaling-stroke; }
+@keyframes cuRipple { 0% { transform: scale(1.8); opacity: 0; } 30% { opacity: 1; } 100% { transform: scale(1); opacity: .9; } }
+@keyframes cuPulse { 50% { transform: scale(1.15); } }
+@keyframes cuIn { from { opacity: 0; transform: translateY(4px); } }
+.cu-banner { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: 16px; font-size: 13.5px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--glass-bg-strong)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.cu-banner.paused { background: color-mix(in srgb, var(--warn) 14%, var(--glass-bg-strong)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 35%, transparent); }
+.cu-pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1.6s infinite; color: var(--accent); }
+.cu-banner.paused .cu-pulse { background: var(--warn); animation: none; }
+.cu-live-dot::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px; animation: pulse 1.6s infinite; }
+.cu-connect { max-width: 480px; text-align: center; padding: 30px 24px; display: grid; justify-items: center; gap: 12px; }
+.cu-connect h3 { margin: 4px 0 0; font-family: var(--font-display); font-size: 20px; }
+.cu-connect p { margin: 0; color: var(--text-2); line-height: 1.55; font-size: 14px; }
+.cu-connect .cu-small { font-size: 12.5px; color: var(--text-3); }
+.cu-connect-icon { width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+.cu-warn { color: var(--warn) !important; display: flex; gap: 6px; align-items: flex-start; text-align: left; }
+.cu-side { min-height: 0; display: flex; flex-direction: column; border-radius: var(--r-xl); background: var(--glass-bg); overflow: hidden; }
+.cu-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 16px 8px; font-size: 12.5px; color: var(--text-3); }
+.cu-side-head b { color: var(--text-2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn { background: none; border: 0; color: var(--text-3); font: inherit; font-size: 12.5px; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+.link-btn:hover { color: var(--text); background: var(--tint); }
+.cu-log { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+.cu-log.empty { justify-content: center; text-align: center; padding: 20px; font-size: 13.5px; line-height: 1.5; }
+.cu-ideas { display: grid; gap: 6px; margin-top: 10px; }
+.cu-idea { text-align: left; font: inherit; font-size: 13px; color: var(--text-2); background: var(--tint); border: 0; border-radius: 12px; padding: 9px 12px; cursor: pointer; transition: background .2s; }
+.cu-idea:hover { background: var(--tint-2); color: var(--text); }
+.cu-you { align-self: flex-end; max-width: 88%; background: color-mix(in srgb, var(--accent) 22%, var(--tint)); padding: 8px 12px; border-radius: 16px 16px 4px 16px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+.cu-you.say { opacity: .85; font-size: 13px; }
+.cu-step { display: grid; gap: 5px; font-size: 13.5px; line-height: 1.45; animation: cuIn .2s ease-out both; }
+.cu-say { color: var(--text); display: flex; align-items: center; gap: 6px; }
+.cu-acts { display: flex; flex-wrap: wrap; gap: 4px; }
+.cu-act { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; font-size: 12px; color: var(--text-2); background: var(--tint); padding: 3px 8px; border-radius: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cu-act.now { color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+.cu-act.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.cu-note { display: flex; gap: 7px; align-items: flex-start; font-size: 12.5px; color: var(--text-3); }
+.cu-note svg { flex: none; margin-top: 2px; }
+.cu-note.error { color: var(--danger); }
+.cu-end { display: flex; gap: 8px; align-items: flex-start; padding: 9px 12px; border-radius: 14px; font-size: 13px; background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--text); }
+.cu-end > svg { color: var(--ok); flex: none; margin-top: 2px; }
+.cu-end div { display: grid; gap: 2px; }
+.cu-end span { color: var(--text-2); }
+.cu-end.failed, .cu-end.limit { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.cu-end.failed > svg, .cu-end.limit > svg { color: var(--warn); }
+.cu-end.stopped { background: var(--tint); }
+.cu-end.stopped > svg { color: var(--text-3); }
+.cu-ask { display: grid; gap: 10px; padding: 12px; border-radius: 16px; background: color-mix(in srgb, var(--warn) 13%, var(--glass-bg-strong));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 40%, transparent); animation: cuIn .25s ease-out both; }
+.cu-ask.question { background: color-mix(in srgb, var(--accent) 13%, var(--glass-bg-strong)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+.cu-ask-q { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; line-height: 1.45; }
+.cu-ask-q svg { flex: none; margin-top: 2px; color: var(--warn); }
+.cu-ask.question .cu-ask-q svg { color: var(--accent); }
+.cu-ask-q span { display: grid; gap: 2px; }
+.cu-ask-q small { color: var(--text-3); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.cu-ask-btns { display: flex; gap: 8px; }
+.cu-ask-form { display: flex; gap: 8px; }
+.cu-ask-form input { flex: 1; min-width: 0; height: 34px; border-radius: 10px; border: 0; padding: 0 10px; background: var(--field); color: var(--text); font: inherit; outline: 0; }
+.cu-ask.done { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; background: var(--tint); box-shadow: none; font-size: 12.5px; color: var(--text-3); }
+.cu-ask.done div { display: grid; gap: 1px; }
+.cu-ask.done b { color: var(--text-2); font-weight: 500; }
+.cu-composer { display: flex; align-items: flex-end; gap: 6px; margin: 0 10px 10px; padding: 6px 6px 6px 12px; border-radius: 22px; background: var(--glass-bg-strong);
+  box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .25s; }
+.cu-composer:focus-within { box-shadow: inset 0 0 0 1px var(--line-2), 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); }
+.cu-composer textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font: inherit; font-size: 14.5px; line-height: 1.45; padding: 7px 2px; max-height: 200px; }
+.cu-settings { display: grid; gap: 12px; padding: 4px; }
+@media (max-width: 1100px) {
+  .cu-body { grid-template-columns: 1fr; grid-template-rows: auto auto; overflow: auto; }
+  .cu-main { min-height: auto; }
+  .cu-stage { flex: none; }
+  .cu-side { min-height: 340px; max-height: 70vh; }
+}

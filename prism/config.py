@@ -101,6 +101,15 @@ DEFAULTS: dict = {
     "cloud_image": "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
     "cloud_pod_id": "",
     "cloud_token": "",
+    # Computer: an AI using the mouse and keyboard (prism/computer)
+    "computer_model": "",          # a model that can see pictures; empty = the chat model if it can, else the first that can
+    "computer_speed": "normal",    # slow | normal | fast | instant: how the pointer glides and how fast it types
+    "computer_confirm": "risky",   # risky (sending, buying, deleting for good) | every (each action) | never
+    "computer_detail": "fast",     # fast (1280 px screenshots) | sharp (1600 px)
+    "computer_think": False,       # let the model think before each step (slower)
+    "computer_max_steps": 60,
+    "computer_idle_minutes": 3,    # close the screen session after this long unused
+    "computer_port": 7865,         # the Linux screen helper (engines/screen_portal.py)
     # appearance (the UI reads these)
     "appearance": {
         "theme": "dark",

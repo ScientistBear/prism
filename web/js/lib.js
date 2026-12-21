@@ -215,6 +215,10 @@ const P = {
   ctx: 'M4 6h16M4 12h10M4 18h7M18 15v6M15 18h6',
   wallpaper: 'M3 3h18v18H3zM3 16l5-5 4 4 3-3 6 6',
   user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
+  monitor: 'M3 4h18v12H3zM8 20h8M12 16v4',
+  pointer: 'M5 3l6.5 17 2.3-7.2L21 10.5Z',
+  shield: 'M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10Z',
+  command: 'M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3Z',
   link: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
 };
 export function Icon({ name, size = 18, stroke = 1.8, class: c = '', style }) {
