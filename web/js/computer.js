@@ -365,7 +365,8 @@ export function ComputerView({ active }) {
     idle: live ? (kind === 'practice' ? 'Practice screen ready' : 'Your screen is shared with Prism') : 'Not connected',
     starting: 'Starting…', running: `Working · step ${pilot.steps}`, asking: 'Waiting for your answer', paused: 'Paused',
   }[pilot.state] || pilot.state;
-  const modelName = (pilot?.model || settings?.computer_model || '').split('/').pop();
+  // with no model chosen for this, it uses the chat model (or, if that can't see pictures, the first one that can)
+  const modelName = (pilot?.model || settings?.computer_model || settings?.default_model || '').split('/').pop();
 
   return html`<div class="page computer-page">
     <${Glass} class="page-head" bezel=${18}>
