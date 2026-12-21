@@ -350,13 +350,19 @@ def test_the_linux_screen_helper_compiles():
 
 WIN_APP = r'''
 import sys, tkinter as tk
-out = sys.argv[1]
+out, log = sys.argv[1], sys.argv[2]
+def note(what):
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(what + "\n")
 root = tk.Tk(); root.title("Prism input test"); root.geometry("420x220+120+120"); root.configure(bg="#ff0000")
 e = tk.Entry(root, font=("Segoe UI", 14)); e.place(x=20, y=20, width=380, height=36)
 def done(_=None):
     open(out, "w", encoding="utf-8").write(e.get()); root.after(200, root.destroy)
 e.bind("<Return>", done)
-root.after(200, lambda: (root.lift(), root.focus_force()))
+root.bind_all("<Button-1>", lambda ev: note(f"click {ev.x_root},{ev.y_root} on {ev.widget}"), add="+")
+root.bind_all("<Key>", lambda ev: note(f"key {ev.keysym!r} {ev.char!r} on {ev.widget}, focus {root.focus_get()}"), add="+")
+root.bind_all("<FocusIn>", lambda ev: note(f"focus in {ev.widget}"), add="+")
+root.after(200, lambda: (root.lift(), root.focus_force(), note(f"up at {root.winfo_rootx()},{root.winfo_rooty()}")))
 root.after(30000, root.destroy)
 root.mainloop()
 '''
@@ -367,8 +373,8 @@ def test_windows_desktop_types_into_a_real_window(tmp_path):
     from prism.computer.windows import WindowsScreen
     app = tmp_path / "app.py"
     app.write_text(WIN_APP, encoding="utf-8")
-    out = tmp_path / "typed.txt"
-    proc = subprocess.Popen([sys.executable, str(app), str(out)])
+    out, log = tmp_path / "typed.txt", tmp_path / "events.txt"
+    proc = subprocess.Popen([sys.executable, str(app), str(out), str(log)])
 
     async def go():
         s = WindowsScreen()
@@ -381,8 +387,9 @@ def test_windows_desktop_types_into_a_real_window(tmp_path):
                     break
                 await asyncio.sleep(0.2)
             assert win, f"the test window didn't appear: {[w['title'] for w in wins]}"
-            await s.focus(win["id"])
+            focused = await s.focus(win["id"])
             await asyncio.sleep(0.4)
+            active = next(w for w in (await s.state())["windows"] if w["id"] == win["id"])["active"]
             img = Image.open(io.BytesIO(await s.frame()))
             assert img.size == tuple(s.size)
             r, g, b = img.convert("RGB").getpixel((win["x"] + 210, win["y"] + win["h"] - 40))
@@ -396,7 +403,11 @@ def test_windows_desktop_types_into_a_real_window(tmp_path):
                 if out.exists():
                     break
                 await asyncio.sleep(0.2)
-            assert out.read_text(encoding="utf-8") == "héllo wörld ✓"
+            seen = log.read_text(encoding="utf-8") if log.exists() else "(nothing)"
+            why = f"focus() said {focused}, in front: {active}. The window saw:\n{seen}\nwindow {win}, pointer {(await s.state())['cursor']}"
+            assert out.exists(), "Enter never reached the text box. " + why
+            assert out.read_text(encoding="utf-8") == "héllo wörld ✓", why
+            assert focused and active, why
         finally:
             await s.disconnect()
     try:

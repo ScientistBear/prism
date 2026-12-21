@@ -60,6 +60,8 @@ user32.SetCursorPos.argtypes = (ctypes.c_int, ctypes.c_int)
 user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
 user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
 user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
 user32.VkKeyScanW.restype = ctypes.c_short
 
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
@@ -71,6 +73,7 @@ VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "super": 0x5B, "enter": 0x0D, "e
       "delete": 0x2E, "space": 0x20, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,
       "pageup": 0x21, "pagedown": 0x22, "insert": 0x2D, "printscreen": 0x2C, "menu": 0x5D, "capslock": 0x14,
       **{f"f{i}": 0x70 + i - 1 for i in range(1, 13)}}
+MASK_KEY = 0xE8  # an unassigned virtual key: nothing reacts to it
 EXTENDED_KEYS = {"delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "insert", "super", "menu"}
 
 
@@ -248,9 +251,16 @@ class WindowsScreen(Screen):
         hwnd = int(wid)
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        # Windows only lets the program you last used bring windows forward; a tap of Alt counts as using it
-        _send(_kb(VK["alt"]), _kb(VK["alt"], 0, KEYUP))
-        return bool(user32.SetForegroundWindow(hwnd))
+        # Windows only lets the program you last used bring windows forward, and holding Alt counts as using it. A lone
+        # Alt tap would also switch on the window's menu bar (the next keys would go to the menu), so an unused key
+        # (0xE8) goes between Alt's press and release, as AutoHotkey does.
+        _send(_kb(VK["alt"]))
+        try:
+            ok = bool(user32.SetForegroundWindow(hwnd))
+        finally:
+            _send(_kb(MASK_KEY), _kb(MASK_KEY, 0, KEYUP), _kb(VK["alt"], 0, KEYUP))
+        await asyncio.sleep(0.05)
+        return ok or user32.GetForegroundWindow() == hwnd
 
     async def open(self, target: str) -> str:
         t = target.strip()
