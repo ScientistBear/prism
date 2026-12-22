@@ -94,9 +94,11 @@ async def lifespan(app: FastAPI):
     from . import sfx
     sfx.stop()
     from . import computer
+    from .computer.engine import engine
     from .computer.pilot import pilot
     pilot.stop()
     await computer.close_all()
+    await asyncio.to_thread(engine.stop)
 
 
 app = FastAPI(title="Prism", lifespan=lifespan)

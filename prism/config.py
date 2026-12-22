@@ -106,7 +106,6 @@ DEFAULTS: dict = {
     "computer_speed": "balanced",  # deliberate | balanced | fast (| instant): how the pointer glides and how fast it types
     "computer_instructions": "",   # your standing instructions for it (how you like things done)
     "computer_model_speed": "default",  # default | fastest (with no model picked: the smallest one that can see)
-    "computer_format": "lines",    # lines (it writes one action per line, each run as it's written: quicker) | tools (it calls tools)
     "computer_num_ctx": 16384,     # context for a task (unless the model is already loaded with another size)
     "computer_voice": "off",       # off | system: it says what it's doing out loud
     "computer_listen": True,       # Ctrl+Space (or the mic) listens when speech recognition is set up

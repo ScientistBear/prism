@@ -12,7 +12,7 @@ made of liquid glass.
 | **3D** | A picture of one object (or several views of it) becomes a textured 3D model (TRELLIS.2, Hi3D 1.0). Refine a model, preview it, and export it as GLB, OBJ, STL or PLY. |
 | **Speech** | Text to speech with **Breeze TTS 2** (English and Chinese, vocal events like (laugh)), **Qwen3-TTS** (10 languages, nine built-in voices, about twice real time) or **ZONOS3-Mini** (43 languages, 30 built-in voices, moods). Built-in described voices, "Describe a new voice…", a delivery direction, and cloned voices from a 5–20 s clip or any clip in the Gallery ("Use as voice"). |
 | **Sound** | Sound effects, one-shots, instrument parts and music from a description with **Stable Audio 3.0 Small SFX** (effects) and **Stable Audio 3.0 Medium** (music), through the same ComfyUI workflow, plus **MOSS-SoundEffect v2** (OpenMOSS, Apache-2.0, 48 kHz, up to 30 s, about 20 s a take) running outside ComfyUI from `../moss-tts`; the tab picks MOSS-SoundEffect for effects and one-shots and Medium for instruments and music, until you choose a model yourself: kind of sound, length up to 300 s, and an optional step where a small Qwen model polishes a short idea into a detailed prompt. Song models (ACE-Step, YuE) appear under Music once installed. Chat can make sounds too (`generate_sound`). |
-| **Computer** | A local vision model uses your computer with the mouse and keyboard while you watch: it clicks, types, scrolls, drags, opens apps and switches windows. While your screen is shared, **Prism's bar** sits at the top of it: an orb with a pill saying what it's doing and a stop button. Click the orb or press **Ctrl+Space** to give it a task right there (or tell it something mid-task); a glow follows its pointer and its clicks ripple. **Talk to it**: with speech recognition set up (the mic in the Computer page sets it up once: Whisper base.en, about 215 MB, on the processor), Ctrl+Space listens straight away and sends what you said when you stop; the mic button works in the page too. Optionally it **speaks**: what it's doing, its questions and when it's done, in your computer's own voice (nothing to download). It can also **show instead of do**: notes, labels, arrows, circles, boxes and checklists it ticks off as it goes, drawn on your screen until it or you clears them. **Move your mouse to take over** (it pauses; Resume carries on), or press Stop, **Meta+Shift+Esc** (Esc twice on Windows). Before anything that sends, posts, buys, pays or deletes for good it asks you first (or before every step, or never). Settings: action speed (Deliberate, Balanced, Fast), model speed (Fastest picks your smallest model that can see), voice, what Ctrl+Space does, custom instructions it always follows, the model, picture detail and the bar itself. It does several things in one step when it can tell what will happen (a whole sum on a calculator, a form), each the moment the model has written it. **Simple things don't need the model at all**: "scroll down", "open Firefox", "next tab", "undo", "press ctrl+s", "type hello" happen at once. While it works, saying or typing "stop", "wait" or "yes"/"no" does what you'd expect. Typing a command that could wreck the computer (`rm -rf`, `curl … | sh`) always asks first, whatever the settings. **Practice screen** is a pretend desktop with Notes, Files, a Calculator and Mail, so you can see how a model copes without touching anything real. |
+| **Computer** | A local vision model uses your computer with the mouse and keyboard while you watch: it clicks, types, scrolls, drags, opens apps and switches windows. While your screen is shared, **Prism's bar** sits at the top of it: an orb with a pill saying what it's doing and a stop button. Click the orb or press **Ctrl+Space** to give it a task right there (or tell it something mid-task); a glow follows its pointer and its clicks ripple. **Talk to it**: with speech recognition set up (the mic in the Computer page sets it up once: Whisper base.en, about 215 MB, on the processor), Ctrl+Space listens straight away and sends what you said when you stop; the mic button works in the page too. Optionally it **speaks**: what it's doing, its questions and when it's done, in your computer's own voice (nothing to download). It can also **show instead of do**: labels, arrows, circles, boxes and numbered steps, drawn on your screen for a few seconds. **Move your mouse to take over** (it pauses; Resume carries on), or press Stop, **Meta+Shift+Esc** (Esc twice on Windows). Before anything that sends, buys, pays or deletes it asks you first, and also before Enter or text with line breaks, which can send (or before every step, or hardly ever). Settings: action speed (Deliberate, Balanced, Fast), model speed (Fastest picks your smallest model that can see), voice, what Ctrl+Space does, custom instructions it always follows, the model, picture detail and the bar itself. It does several things in one step when it can tell what will happen (a whole sum on a calculator, a form), each the moment the model has written it. **Simple things don't need the model at all**: "scroll down", "open Firefox", "next tab", "undo", "press ctrl+s", "type hello" happen at once. While it works, saying or typing "stop", "wait" or "yes"/"no" does what you'd expect. Typing a command that could wreck the computer (like `rm -rf /`) is refused, whatever the settings. The planning and safety checks are [Freefall](https://github.com/walidboulanouar/freefall)'s, run on this computer with your own model. **Practice screen** is a pretend desktop with Notes, Files, a Calculator and Mail, so you can see how a model copes without touching anything real. |
 | **Gallery** | Everything you've made, searchable by prompt, laid out left to right, newest first. Videos and 3D models stay still until you point at them. Open an item to save it, copy its prompt, animate, edit or remix it, ask the chat about it, or set it as your wallpaper. |
 | **Models** | One-click downloads. **Language**: the Ollama library (pick a size chip), any GGUF on Hugging Face (pick a quantisation, with a hint for whether it fits your GPU and RAM; gated repos show what to do on Hugging Face first, and qualities split into several files are marked, since Ollama can't download those) or pull by name. **Image & Video**: about 200 open models from ComfyUI's official workflows (MOSS Image, Qwen-Image, Z-Image, FLUX.2, Krea, LTX-2, MiniMax H3, Hunyuan…), each downloaded with the exact files it needs. Also a list of model files on disk and a downloads queue with speed and ETA. |
 | **Settings** | What the computer is doing (GPU and RAM meters, what's running with Stop buttons, what's holding video memory, Free all video memory), engines (start and stop Ollama and ComfyUI), appearance, default models and voice, context window, temperature, thinking, tool approvals, SearXNG, KV-cache precision, remote access, the cloud GPU, updates, Claude Code and memory. **Scan my computer** suggests models for your hardware (it also runs the first time you open Prism). The VRAM ring in the rail opens it. |
@@ -237,11 +237,12 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
   and the rest let clicks through, and it registers Ctrl+Space with KWin. On Windows,
   `prism/computer/overlay_win.py` draws the same thing with tkinter in two always-on-top windows,
   one click-through (`WS_EX_TRANSPARENT`) for the drawings. On the practice screen the page sits in
-  an iframe. The model's notes and drawings are part of its screenshots, so it can tick off its own
-  checklist; they are kept per screen (`GET /api/computer/marks`, `POST /api/computer/marks/clear`).
+  an iframe. The model's drawings are part of its screenshots; they are kept per screen (`GET /api/computer/marks`, `POST /api/computer/marks/clear`).
 
-  `instant.py` matches requests that need no model. It, the one-action-per-line format and the
-  stop words follow ideas from [Freefall](https://github.com/walidboulanouar/freefall) (MIT).
+  The planning is [Freefall](https://github.com/walidboulanouar/freefall)'s (MIT), whose engine is in
+  `vendor/freefall` with a few changes listed in [vendor/README.md](vendor/README.md). `engine.py` starts
+  it on this computer only, with a one-time token and none of your keys, and passes its model requests to
+  Ollama, so it uses the model, context size and (borrowed) GPU you picked in Prism.
 
   Speech: `prism/voice.py` adds faster-whisper and its model the first time you turn it on
   (`POST /api/voice/install`) and turns recordings into text on the processor
@@ -251,18 +252,18 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
   `prism/computer/speak.py` is its voice: speech-dispatcher or espeak-ng on Linux, System.Speech on
   Windows; each line cuts the last one short and it goes quiet when you talk.
 
-  `pilot.py` runs the loop: each step it sends the model one screenshot (1280 px wide, or 1600 for
-  Sharp) with the pointer drawn on it, the window list and the last few rounds, and the model
-  answers with actions, one per line, each run as soon as its line is complete (or with tool calls:
-  `computer_format`) (`click`, `type_text`, `press_keys`, `scroll`, `drag`, `open_app`,
-  `switch_window`, `point`, `note`, `draw`, `checklist`, `check_item`, `clear_marks`, `ask_user`,
-  `confirm`, `done`…), several at once when it can tell what will happen. Coordinates are 0–1000 across and
-  down, which vision models place more accurately than pixels. Models without tool calling can
-  write the same calls as text. Risky steps are caught twice: by the model (`confirm`) and by a
-  check on what it's about to click or type. The pointer glides to its target (the speed is a
-  setting), and before each move it checks whether you moved the mouse. The live view is an MJPEG
-  stream drawn on a canvas (with the bar in it, so the page draws no rings of its own). With Smart VRAM swapping, a task frees ComfyUI's memory first, so the
-  model runs fully on the GPU (about 3 s a step for a 35B-A3B model at IQ3 on 16 GB).
+  `pilot.py` is Freefall's client. While a task runs it keeps sending the screen (1280 px wide, or 1600
+  for Sharp). Freefall's planner answers with one command per line (`click "Save button" 640 300`,
+  `type "..."`, `press ctrl+s`, `open "Notes"`, `drag`, `scroll`, `box`, `arrow`, `answer`, `done`…), and each
+  is checked and run as soon as its line is complete. Simple requests ("scroll down", "open Firefox") run
+  without the model. Coordinates are 0–1000 across and down, which vision models place more accurately
+  than pixels. Freefall checks every action: risky ones (sending, buying, deleting, Return where it may
+  send, text with line breaks) wait for your yes, and commands that wreck a computer are refused whatever
+  you set. If a target changed since the model saw it, the click isn't made. Moving the mouse pauses it;
+  Resume carries on from what the screen shows. The pointer glides to its target (the speed is a
+  setting). The live view is an MJPEG stream drawn on a canvas (with the bar in it, so the page draws no
+  rings of its own). With Smart VRAM swapping, a task frees ComfyUI's memory first, so the model runs
+  fully on the GPU (a short email takes about 10 s with a 35B-A3B model at IQ3 on 16 GB).
 - **Liquid glass.** `web/js/glass.js` models each panel as a slab of glass with a squircle bezel,
   computes the refraction through the bezel (Snell's law, n = 1.5) and bakes it into a displacement
   map. An SVG filter applies that map to whatever is behind the panel through `backdrop-filter`.
@@ -286,7 +287,7 @@ The suite covers the downloader (multi-connection, single stream, resume) agains
 the template converter over every official template, file-edit tools, path containment, chat
 history reconstruction, the test and browser tools, the RunPod client (against a fake RunPod),
 self-updating (against a throwaway git remote), what a borrowing computer can and can't reach,
-and the Computer tab: key names, the model's coordinates, asking before risky steps, taking over,
+and the Computer tab with Freefall's engine running for real: where it clicks, asking before risky steps, taking over,
 stopping, and real clicks and typing on the practice screen (on Windows, also on a real window).
 `tests/smoke.py <address>` tries a running Prism's main pages and Quit; GitHub Actions runs
 all of it on Linux and Windows.

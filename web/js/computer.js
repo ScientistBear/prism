@@ -9,9 +9,9 @@ const SPEEDS = [
 ];
 const SPEED_ALIAS = { slow: 'deliberate', normal: 'balanced', instant: 'fast' };
 const CONFIRM = [
-  { value: 'risky', label: 'Risky steps', title: 'Sending, posting, buying and deleting for good wait for your OK' },
+  { value: 'risky', label: 'Risky steps', title: 'Sending, buying, deleting, Enter and text with line breaks wait for your OK' },
   { value: 'every', label: 'Every step', title: 'Every click and key press waits for your OK' },
-  { value: 'never', label: 'Never', title: 'It never stops to ask' },
+  { value: 'never', label: 'Never', title: 'It hardly ever asks. Commands that wreck a computer are still refused' },
 ];
 const DETAIL = [{ value: 'fast', label: 'Fast' }, { value: 'sharp', label: 'Sharp' }];
 const KINDS = [{ value: 'desktop', label: 'This computer', icon: 'monitor' }, { value: 'practice', label: 'Practice screen', icon: 'shield' }];
@@ -24,9 +24,9 @@ const IDEAS = [
 ];
 const VERB = { click: 'Click', type_text: 'Type', press_keys: 'Keys', scroll: 'Scroll', drag: 'Drag', move: 'Point at', open_app: 'Open',
   switch_window: 'Switch to', point: 'Show', wait: 'Wait', ask_user: 'Ask', confirm: 'Ask first', done: 'Done', note: 'Note',
-  draw: 'Draw', checklist: 'Checklist', check_item: 'Tick', clear_marks: 'Clear the screen' };
+  draw: 'Draw' };
 const ACT_ICON = { click_sequence: 'grid', type_text: 'edit', press_keys: 'command', open_app: 'external', scroll: 'down', wait: 'clock', point: 'pin', note: 'chat',
-  draw: 'edit', checklist: 'layers', check_item: 'check', clear_marks: 'x' };
+  draw: 'edit' };
 const CURSOR = 'M2 1.5 L2 16.5 L6.2 12.6 L9 18.6 L11.6 17.4 L8.9 11.6 L14.6 11.4 Z';
 
 // The orb: Prism's mark for the AI at work (the same one the Computer bar shows on the screen).
@@ -318,7 +318,7 @@ function Connect({ kind, screen, available, onConnect, connecting, shortcut }) {
     <div class="cu-hero"><${Orb} k=${1.7} /></div>
     <h3>Prism can use this computer</h3>
     <p>Share your screen and Prism's bar appears at the top of it. Tell it what to do (${shortcut || 'click the orb'}), and it works
-      right there with its own pointer while you watch, or draws notes, arrows and checklists to show you how.</p>
+      right there with its own pointer while you watch, or draws labels, arrows and boxes to show you how.</p>
     <p class="cu-small">Move your mouse to take over at any time; ${win ? 'press Esc twice' : 'press the stop button in the bar'} to stop.
       Anything that sends, buys or deletes for good waits for your OK.</p>
     ${desk && !desk.ok ? html`<p class="cu-warn"><${Icon} name="alert" size=${15} /> ${desk.why}</p>` : html`
@@ -371,6 +371,7 @@ function SettingsPop({ settings, models }) {
       <${Field} label="Think before each step" hint="Slower, sometimes smarter">
         <${Segmented} size="sm" value=${settings?.computer_think ? 'on' : 'off'} options=${[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
           onChange=${(v) => save({ computer_think: v === 'on' })} /></${Field}>
+      <p class="cu-credit">Runs on <a href="https://github.com/walidboulanouar/freefall" target="_blank" rel="noreferrer">Freefall</a> (MIT), with your local model.</p>
     </div>
   </${Popover}>`;
 }
