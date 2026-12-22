@@ -19,7 +19,7 @@ import time
 import uuid
 
 from .. import config, ollama, system
-from . import PAINT, Screen, ScreenError, distance, get, paint_url, resize_jpeg, speak
+from . import PAINT, Screen, ScreenError, bar_url, distance, get, paint_url, resize_jpeg, speak
 from .engine import ModelDoor, engine
 
 from freefall.commands import Command, parse_line  # noqa: E402
@@ -119,9 +119,10 @@ def _notches(d: int) -> int:
     return 0 if not d else max(1, min(30, round(abs(d) / 100))) * (1 if d > 0 else -1)
 
 
-def _look(jpeg: bytes, side: int, last: tuple, cursor=None, width: int = 1280):
+def _look(jpeg: bytes, side: int, last: tuple, cursor=None, width: int = 1280, bar: bool = False):
     """The picture at the model's size, the part that changed since `last` ([x, y, w, h]; None: nothing but the
-    mouse pointer), and where the pointer is in it ([x, y, size]); `cursor` is 0-1 across the screen."""
+    mouse pointer), and where the pointer is in it ([x, y, size]); `cursor` is 0-1 across the screen. With the
+    Computer bar on it (`bar`), what changes there (its orb turns, its words follow yours) isn't the screen changing."""
     from PIL import Image, ImageChops
     small, size = resize_jpeg(jpeg, side)
     gray = Image.open(io.BytesIO(small)).convert("L").reduce(4)
@@ -133,6 +134,9 @@ def _look(jpeg: bytes, side: int, last: tuple, cursor=None, width: int = 1280):
         if p:
             x, y, s = p
             diff.paste(0, ((x - s // 2) // 4, (y - s // 2) // 4, (x + s) // 4 + 1, (y + s) // 4 + 1))
+    if bar:  # at the top in the middle, at most 460 x 90 or so (web/overlay.html)
+        half, k = size[0] / 2, max(1, width / 1920) * size[0] / width
+        diff.paste(0, (int(half - 250 * k) // 4, 0, int(half + 250 * k) // 4 + 1, int(96 * k) // 4 + 1))
     box = diff.getbbox()
     if box is None:
         return small, size, gray, None, spot
@@ -679,7 +683,8 @@ class Pilot:
         cur = (await screen.state()).get("cursor")
         jpeg = await screen.frame(fresh=0.06)
         small, size, gray, rect, spot = await asyncio.to_thread(
-            _look, jpeg, side, self.last_frame, cur and (cur[0] / screen.size[0], cur[1] / screen.size[1]), screen.size[0])
+            _look, jpeg, side, self.last_frame, cur and (cur[0] / screen.size[0], cur[1] / screen.size[1]), screen.size[0],
+            bool(bar_url(screen.kind)))
         if self.doing and not force:
             return False
         if rect is not None:

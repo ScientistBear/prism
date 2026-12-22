@@ -129,6 +129,8 @@ def world(monkeypatch):
     monkeypatch.setattr(ollama, "list_models", list_models)
     monkeypatch.setattr(ollama, "show", show)
     monkeypatch.setattr(ollama, "running", list_models)
+    monkeypatch.setattr(ollama, "load", lambda *a: asyncio.sleep(0))
+    monkeypatch.setattr(ollama, "BATCH", {})
     monkeypatch.setattr(pilot_mod, "get", lambda kind: scr)
     monkeypatch.setattr(procs, "comfy_up", lambda: asyncio.sleep(0, False))
     monkeypatch.setitem(config.OVERRIDES, "computer_speed", "instant")
@@ -317,6 +319,49 @@ def test_the_screen_is_read_before_you_ask(world):
     assert ahead["messages"][:2] == asked["messages"][:2] and ahead["messages"][1]["images"]
     assert len(asked["messages"]) == 3 and asked["messages"][2]["content"].startswith("Task: do it")
     assert ahead["options"]["num_predict"] == 1 and ahead["options"]["num_batch"] == asked["options"]["num_batch"] == 1024
+
+
+def test_the_bars_own_movement_isnt_the_screen_changing(world, monkeypatch):
+    """Its orb never stands still: with the bar showing, the screen was never read ahead."""
+    monkeypatch.setenv("PRISM_PORT", "1")
+    world["replies"] = ["x", 'done "ok"']
+    n = {"i": 0}
+
+    async def frame(fresh=0.0):
+        n["i"] += 1
+        im = Image.new("RGB", (1280, 720), "white")
+        im.paste(("red", "blue", "green")[n["i"] % 3], (560, 5, 720, 80))
+        out = __import__("io").BytesIO()
+        im.save(out, "JPEG")
+        return out.getvalue()
+    world["screen"].frame, world["screen"].size = frame, (1280, 720)
+
+    async def run():
+        p = Pilot()
+        p.attend("desktop", 3)
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if p.door.read:
+                break
+        await p.start("do it")
+        while p.busy():
+            await asyncio.sleep(0.01)
+        p.attend_until = 0
+    asyncio.run(run())
+    ahead, asked = world["sent"][0], world["sent"][1]
+    assert ahead["options"]["num_predict"] == 1 and ahead["messages"][1]["images"] == asked["messages"][1]["images"]
+    a, b, c = Image.new("RGB", (1280, 720), "white"), Image.new("RGB", (1280, 720), "white"), Image.new("RGB", (1280, 720), "white")
+    b.paste("red", (560, 5, 720, 80))
+    c.paste("red", (100, 5, 160, 80))  # beside the bar it does count
+    jpg = []
+    for im in (a, b, c):
+        out = __import__("io").BytesIO()
+        im.save(out, "JPEG")
+        jpg.append(out.getvalue())
+    small, size, gray, _, spot = pilot_mod._look(jpg[0], 1280, ())
+    last = (small, gray, size, spot)
+    assert pilot_mod._look(jpg[1], 1280, last, bar=True)[3] is None and pilot_mod._look(jpg[1], 1280, last)[3]
+    assert pilot_mod._look(jpg[2], 1280, last, bar=True)[3]
 
 
 def test_everything_asks_for_the_batch_a_model_is_loaded_with(monkeypatch):
