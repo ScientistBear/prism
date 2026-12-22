@@ -373,6 +373,7 @@ class Session:
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
+        self.coming = None  # Prism: the Brain of the latest task, from the moment it was asked for
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
         self.guard_stopped = False
@@ -820,7 +821,7 @@ class Session:
                 text = d["text"]
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("empty text")
-                b = self.planning
+                b = self.planning or self.coming
                 ok = b is not None and not self.stopping and not b.cfg.guide and b.add_request(text.strip())
                 await self.emit("input.text.added", text=text, ok=bool(ok))
             case "client.state":
@@ -1154,6 +1155,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
+        self.coming = b  # Prism: takes additions from here, though it may wait for a picture first
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 

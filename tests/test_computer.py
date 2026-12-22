@@ -373,6 +373,29 @@ def test_what_you_add_while_it_starts_again_isnt_lost(world, after):
     assert "also add butter" in _asked_of_model(world) and _of(evs, "end")[0]["outcome"] == "stopped"
 
 
+def test_what_you_add_before_the_first_look_is_part_of_the_task(world, monkeypatch):
+    """After Resume, Freefall waits for a new picture (up to a second on a slow computer). What you say in
+    that time belongs to the task, not after it."""
+    world["replies"] = ["wait 3000", 'click "bread" 100 100\ndone "ok"', 'done "ok"']
+    hold = {"until": 0.0, "added": False}
+    real = Pilot._frame
+
+    async def late(self, screen, side, force=False):
+        if time.time() >= hold["until"]:
+            await real(self, screen, side, force or hold["until"] > 0)
+    monkeypatch.setattr(Pilot, "_frame", late)
+
+    def hook(p, ev):
+        if ev["type"] == "action" and ev["name"] == "wait" and not hold["added"]:
+            hold.update(until=time.time() + 0.8, added=True)
+            p.pause()
+            p.do_resume()
+            asyncio.get_running_loop().call_later(0.4, p.say, "also add butter")
+    p, evs = _go(world, "write bread", hook=hook)
+    asked = _asked_of_model(world, 1)
+    assert "also add butter" in asked and "While you worked" not in asked and len(world["sent"]) == 2
+
+
 def test_a_second_task_remembers_the_first(world):
     world["replies"] = ['type "milk"', 'done "Wrote milk."', 'done "ok"']
 

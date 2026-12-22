@@ -579,9 +579,10 @@ class Brain:
         """Prism: the user said something more while this runs. It joins the task
         from the next turn on, without stopping anything. False: too late, the
         run is over."""
-        if self._closed or not getattr(self, "task", None):
+        if self._closed:
             return False
-        self.task += f"\nThen the user said: {text}"
+        if getattr(self, "task", None):  # (else it hasn't begun: _run puts it in the task)
+            self.task += f"\nThen the user said: {text}"
         self._adds.append(text)
         return True
 
@@ -2386,7 +2387,8 @@ class Brain:
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
-        self.task = task
+        self.task = task + "".join(f"\nThen the user said: {t}" for t in self._adds)  # Prism: said before it began
+        self._adds = []
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
