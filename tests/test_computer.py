@@ -323,10 +323,23 @@ def test_the_screen_is_read_before_you_ask(world):
 
 @pytest.fixture
 def watcher(world, monkeypatch):
-    """The same with a model that was taught video."""
+    """The same with a model that was taught video. `replies` are for what it's asked: how many frames it reads ahead
+    depends on how fast this computer is."""
+    asked = []
+
     async def show(name):
         return {"tools": True, "vision": True, "thinking": False, "context_max": 32768, "family": "qwen4exp"}
+
+    async def chat_stream(payload):
+        world["sent"].append(payload)
+        text = "x"
+        if payload["options"].get("num_predict") != 1:
+            asked.append(payload)
+            text = world["replies"][len(asked) - 1] if len(asked) <= len(world["replies"]) else 'done "ran out of script"'
+        for ev in _lines(text):
+            yield ev
     monkeypatch.setattr(ollama, "show", show)
+    monkeypatch.setattr(ollama, "chat_stream", chat_stream)
     return world
 
 
@@ -348,7 +361,7 @@ async def _done(p):
 def test_it_watches_the_screen_as_video(watcher):
     """What happens before you ask is in the video; every request starts with the last one's frames, so only new ones are read."""
     w, scr = watcher, watcher["screen"]
-    w["replies"] = ["x"] * 9
+    w["replies"] = ['click "OK" 500 500', 'done "ok"']
 
     async def run():
         p = Pilot()
@@ -359,7 +372,6 @@ def test_it_watches_the_screen_as_video(watcher):
         await _until(lambda: len(w["sent"]) > n)
         await asyncio.sleep(0.8)
         ahead = len(w["sent"])
-        w["replies"] = ["x"] * ahead + ['click "OK" 500 500', 'done "ok"']
         await p.start("do it")
         await _done(p)
         p.attend_until = 0
@@ -413,7 +425,7 @@ def test_simple_things_need_no_model(watcher, monkeypatch):
 def test_it_watches_while_it_waits(watcher, monkeypatch):
     monkeypatch.setattr(pilot_mod, "GLANCE", 0.2)
     w, scr = watcher, watcher["screen"]
-    w["replies"] = ["wait 1500"] + ['done "ok"'] * 9
+    w["replies"] = ["wait 1500", 'done "ok"']
 
     def hook(p, ev):
         if ev["type"] == "action":
