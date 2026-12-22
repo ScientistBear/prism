@@ -21,6 +21,7 @@ import uuid
 from .. import config, ollama, system
 from . import PAINT, Screen, ScreenError, bar_url, distance, get, paint_url, resize_jpeg, speak
 from .engine import ModelDoor, engine
+from .video import SIDES, SMALL, can_watch, square
 
 from freefall.commands import Command, parse_line  # noqa: E402
 from freefall.instant import is_browser  # noqa: E402
@@ -31,8 +32,9 @@ log = logging.getLogger("prism.computer")
 SPEEDS = {"deliberate": (1.0, 14), "balanced": (0.5, 40), "fast": (0.2, 0), "instant": (0.0, 0)}
 SPEEDS.update(slow=SPEEDS["deliberate"], normal=SPEEDS["balanced"])  # the names it had before
 DETAIL = {"fast": 1280, "sharp": 1600}
-BATCH = 1024     # how much the model reads at once: a whole picture (Ollama's own 512 takes two goes)
+BATCH = 1312     # how much the model reads at once: a whole frame of video (1296; Ollama's own 512 takes three goes)
 ATTEND = 40      # seconds it keeps an eye on the screen after you talk, open the bar or finish a task
+GLANCE = 0.8     # seconds between frames of its video while things move
 TYPE_LIMIT = 18  # seconds: Freefall waits 30 for a line, so long text goes in faster
 
 # what you say while it works
@@ -119,14 +121,17 @@ def _notches(d: int) -> int:
     return 0 if not d else max(1, min(30, round(abs(d) / 100))) * (1 if d > 0 else -1)
 
 
-def _look(jpeg: bytes, side: int, last: tuple, cursor=None, width: int = 1280, bar: bool = False):
+def _look(jpeg: bytes, side: int, last: tuple, cursor=None, width: int = 1280, bar: bool = False, even: bool = False):
     """The picture at the model's size, the part that changed since `last` ([x, y, w, h]; None: nothing but the
     mouse pointer), and where the pointer is in it ([x, y, size]); `cursor` is 0-1 across the screen. With the
     Computer bar on it (`bar`), what changes there (its orb turns, its words follow yours) isn't the screen changing."""
     from PIL import Image, ImageChops
-    small, size = resize_jpeg(jpeg, side)
+    height = width * (lambda wh: wh[1] / wh[0])(Image.open(io.BytesIO(jpeg)).size)
+    # `even`: stretched to a square, for video and for screens much wider than usual
+    small, size = square(jpeg, side) if even else resize_jpeg(jpeg, side)
+    kx, ky = size[0] / width, size[1] / height
     gray = Image.open(io.BytesIO(small)).convert("L").reduce(4)
-    spot = [int(cursor[0] * size[0]), int(cursor[1] * size[1]), max(12, round(24 * max(1, width / 1600) * size[0] / width))] if cursor else None
+    spot = [int(cursor[0] * size[0]), int(cursor[1] * size[1]), max(12, round(24 * max(1, width / 1600) * max(kx, ky)))] if cursor else None
     if not last or last[2] != size:
         return small, size, gray, [0, 0, *size], spot
     diff = ImageChops.difference(gray, last[1]).point(lambda v: 255 if v > 14 else 0)
@@ -135,8 +140,8 @@ def _look(jpeg: bytes, side: int, last: tuple, cursor=None, width: int = 1280, b
             x, y, s = p
             diff.paste(0, ((x - s // 2) // 4, (y - s // 2) // 4, (x + s) // 4 + 1, (y + s) // 4 + 1))
     if bar:  # at the top in the middle, at most 460 x 90 or so (web/overlay.html)
-        half, k = size[0] / 2, max(1, width / 1920) * size[0] / width
-        diff.paste(0, (int(half - 250 * k) // 4, 0, int(half + 250 * k) // 4 + 1, int(96 * k) // 4 + 1))
+        half, k = size[0] / 2, max(1, width / 1920)
+        diff.paste(0, (int(half - 250 * k * kx) // 4, 0, int(half + 250 * k * kx) // 4 + 1, int(96 * k * ky) // 4 + 1))
     box = diff.getbbox()
     if box is None:
         return small, size, gray, None, spot
@@ -181,6 +186,11 @@ class Pilot:
         self.added = asyncio.Event()
         self.said_more: list[str] = []
         self.look = asyncio.Lock()
+        self.fields: dict = {}    # how to ask the model, once that's known
+        self.still = 0            # looks at the screen in a row that showed nothing new
+        self.glanced = 0.0        # when it last watched something move
+        self.glance: tuple = ()   # what that looked like (as last_frame)
+        self.waiting = False      # it's on a "wait" line
         self.attend_until = 0.0
         self.attending: asyncio.Task | None = None
         self.at_it: set = set()   # the tasks Freefall has going ("sent": it hasn't said yet)
@@ -424,6 +434,8 @@ class Pilot:
         fields = {"model": model, "options": {"num_ctx": await self._context(model, s, info), "num_batch": BATCH}, "keep_alive": s.get("keep_alive", "15m")}
         if info.get("thinking"):
             fields["think"] = ollama.think_value(info, bool(s.get("computer_think")), "low")
+        self.door.live = s.get("computer_sees") != "pictures" and can_watch(info)
+        self.fields = dict(fields)  # the door takes the options out of the one it gets
         return fields
 
     # ---------------------------------------------------------------- reading the screen ahead
@@ -436,8 +448,48 @@ class Pilot:
         if self.attending is None or self.attending.done():
             self.attending = asyncio.ensure_future(self._attend())
 
+    def _side(self, s: dict) -> int:
+        """How big a picture of the screen it gets (the longer side)."""
+        return (SIDES if self.door.live else DETAIL).get(s.get("computer_detail") or "fast", SIDES["fast"] if self.door.live else 1280)
+
+    async def _show(self, moving: bool):
+        """Play the newest frame to the model, if it isn't reading or writing: the whole of it once the screen is
+        still, a small one now and then while things move (`moving`)."""
+        if not self.last_frame or not self.fields or self.door.occupied:
+            return
+        jpeg = self.last_frame[0]
+        if not self.still and (self.door.video.frames or not self.door.live):  # (a video starts with a full one)
+            if not (moving and self.door.live) or time.time() - self.glanced < GLANCE:
+                return
+            self.glanced = time.time()
+            jpeg = (await asyncio.to_thread(square, jpeg, SMALL))[0]
+        await self.door.read_ahead(jpeg, dict(self.fields))
+
+    def _show_later(self, moving: bool = False):
+        """The same without waiting for it (a task's screen has to be watched for your hand on the mouse)."""
+        async def show():
+            try:
+                await self._show(moving)
+            except Exception as e:  # noqa: BLE001
+                log.info("computer: a frame wasn't read ahead (%s)", e)
+        if self.door.live and not self.door.occupied:
+            self._later(show())
+
+    async def _peek(self, screen: Screen, side: int):
+        """A look at what's going on during a "wait", for the model only: Freefall takes the first picture that
+        changed as the line's result."""
+        if self.door.occupied or time.time() - self.glanced < GLANCE:
+            return
+        self.glanced = time.time()
+        jpeg = await screen.frame(fresh=0.06)
+        small, size, gray, rect, spot = await asyncio.to_thread(_look, jpeg, side, self.glance or self.last_frame, None, screen.size[0],
+                                                               bool(bar_url(screen.kind)), True)
+        self.glance = (small, gray, size, spot)
+        if rect:
+            await self.door.read_ahead((await asyncio.to_thread(square, small, SMALL))[0], dict(self.fields))
+
     async def _attend(self):
-        ready_at, fields = 0.0, {}
+        ready_at = 0.0
         while time.time() < self.attend_until:
             await asyncio.sleep(0.3)
             screen = get(self.kind)
@@ -452,14 +504,14 @@ class Pilot:
                     if not await self.warm():
                         return
                     model, info = await self._pick_model(s)
-                    fields, ready_at = await self._fields(model, s, info), time.time()
+                    await self._fields(model, s, info)
+                    ready_at = time.time()
                     await self._connect(s, screen)
-                before = self.last_frame[0] if self.last_frame else None
                 async with self.look:
                     if not self.busy():
-                        await self._see(screen, DETAIL.get(s.get("computer_detail") or "fast", 1280))
-                if self.last_frame[0] == before:  # it has settled
-                    await self.door.read_ahead(before, fields)
+                        await self._see(screen, self._side(s))
+                if not self.busy():
+                    await self._show(moving=True)
             except Exception as e:  # noqa: BLE001
                 log.info("computer: not reading the screen ahead (%s)", e)
                 return
@@ -526,6 +578,7 @@ class Pilot:
         self.ws_for, self.seq, self.held = want, 0, []
         if self.frame_of != (screen.kind, w, h):
             self.frame_of, self.last_frame = (screen.kind, w, h), ()
+            self.door.video.clear()
         if not self.door.system:
             self.door.system = instructions(screen.kind)
         self.reader = asyncio.create_task(self._read(self.ws))
@@ -684,9 +737,10 @@ class Pilot:
         jpeg = await screen.frame(fresh=0.06)
         small, size, gray, rect, spot = await asyncio.to_thread(
             _look, jpeg, side, self.last_frame, cur and (cur[0] / screen.size[0], cur[1] / screen.size[1]), screen.size[0],
-            bool(bar_url(screen.kind)))
+            bool(bar_url(screen.kind)), self.door.live or screen.size[0] > 1.9 * screen.size[1])
         if self.doing and not force:
             return False
+        self.still = 0 if rect is not None else self.still + 1
         if rect is not None:
             self.last_frame = (small, gray, size, spot)
         return rect
@@ -718,6 +772,12 @@ class Pilot:
                 # not halfway through a line: Freefall takes the first picture that changed as its result
                 if not self.doing and time.time() > self.shown_after:
                     await self._frame(screen, side)
+                    if self.state in ("paused", "asking"):  # it's your turn: it watches what you do
+                        self._show_later(moving=True)
+                    elif self.still >= 2:
+                        self._show_later()
+                elif self.waiting and self.door.live:
+                    self._later(self._peek(screen, side))
                 misses = 0
             except ScreenError as e:
                 misses += 1
@@ -765,7 +825,10 @@ class Pilot:
         try:
             await screen.connect()
             await self._connect(s, screen)
-            side = DETAIL.get(s.get("computer_detail") or "fast", 1280)
+            with contextlib.suppress(Exception):  # whether it can watch, which sets the shape of the frames
+                model, info = await asyncio.wait_for(self._pick_model(s), 2)  # (simple things need no model at all)
+                await self._fields(model, s, info)
+            side = self._side(s)
             self.speed = SPEEDS.get(s.get("computer_speed") or "balanced", SPEEDS["balanced"])
             self.sent_at = 0.0
             self._rearm()
@@ -884,6 +947,7 @@ class Pilot:
                 res.update(ok=True, at=time.time(), **({"observed": observed} if observed else {}))
                 if shown:
                     self.did.append(c["line"][:80])
+                    self.door.video.done(text)
                     self.emit({"type": "action_done", "id": aid, "ok": True, "result": "Done."})
             except asyncio.CancelledError:
                 if shown:
@@ -949,8 +1013,13 @@ class Pilot:
             return {"open": "url" if "://" in a["text"] else "app"}
         elif v == "wait":
             n, t1 = len(self.said_more), time.time() + a["ms"] / 1000
-            while time.time() < t1 and len(self.said_more) == n:  # (you saying something more ends it)
-                await asyncio.sleep(0.05)
+            self.glance, self.glanced = (), time.time()
+            try:
+                while time.time() < t1 and len(self.said_more) == n:  # (you saying something more ends it)
+                    self.waiting = t1 - time.time() > GLANCE  # near the end it's the result it should be reading
+                    await asyncio.sleep(0.05)
+            finally:
+                self.waiting = False
         elif v == "copy":
             raise ValueError("bad_command: copying a picture isn't available here")
         elif v not in ("say", "done", "note", "task", "inspect"):

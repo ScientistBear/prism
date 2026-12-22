@@ -630,6 +630,8 @@ async def share_ollama(k: str, path: str, request: Request):
         await comfy.free(force=True)  # the card goes back to the language model, as for chats here
         comfy.models_loaded = False
     sent = await request.body()
+    if path in ("api/chat", "api/generate"):
+        ollama.used += 1
     if path in ("api/chat", "api/generate") and ollama.BATCH:
         sent = ollama.same_batch(sent)  # as this computer loaded it, so their chat and this one's don't reload it in turn
     client = httpx.AsyncClient(base_url=config.get("ollama_url").rstrip("/"), timeout=httpx.Timeout(None, connect=10))

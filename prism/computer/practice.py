@@ -145,7 +145,7 @@ class PracticeScreen(Screen):
     async def frame(self, fresh: float = 0.0) -> bytes:
         try:
             r = await self._need().send("Page.captureScreenshot", {"format": "jpeg", "quality": 88}, timeout=10)
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, ConnectionError):
             raise ScreenError("The practice screen stopped answering.") from None
         self.touch()
         return await asyncio.to_thread(draw_pointer, base64.b64decode(r["data"]), self.pointer)

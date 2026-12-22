@@ -318,7 +318,162 @@ def test_the_screen_is_read_before_you_ask(world):
     ahead, asked = world["sent"][0], world["sent"][1]
     assert ahead["messages"][:2] == asked["messages"][:2] and ahead["messages"][1]["images"]
     assert len(asked["messages"]) == 3 and asked["messages"][2]["content"].startswith("Task: do it")
-    assert ahead["options"]["num_predict"] == 1 and ahead["options"]["num_batch"] == asked["options"]["num_batch"] == 1024
+    assert ahead["options"]["num_predict"] == 1 and ahead["options"]["num_batch"] == asked["options"]["num_batch"] == pilot_mod.BATCH
+
+
+@pytest.fixture
+def watcher(world, monkeypatch):
+    """The same with a model that was taught video."""
+    async def show(name):
+        return {"tools": True, "vision": True, "thinking": False, "context_max": 32768, "family": "qwen4exp"}
+    monkeypatch.setattr(ollama, "show", show)
+    return world
+
+
+def _video(payload):
+    return [m for m in payload["messages"] if m.get("images")]
+
+
+async def _until(ok, seconds=5):
+    t0 = time.time()
+    while not ok():
+        assert time.time() - t0 < seconds
+        await asyncio.sleep(0.01)
+
+
+async def _done(p):
+    await _until(lambda: not p.busy(), 30)
+
+
+def test_it_watches_the_screen_as_video(watcher):
+    """What happens before you ask is in the video; every request starts with the last one's frames, so only new ones are read."""
+    w, scr = watcher, watcher["screen"]
+    w["replies"] = ["x"] * 9
+
+    async def run():
+        p = Pilot()
+        p.attend("desktop", 8)
+        await _until(lambda: p.door.used >= 0 and w["sent"])
+        scr.log.append("you did something")  # the picture changes
+        n = len(w["sent"])
+        await _until(lambda: len(w["sent"]) > n)
+        await asyncio.sleep(0.8)
+        ahead = len(w["sent"])
+        w["replies"] = ["x"] * ahead + ['click "OK" 500 500', 'done "ok"']
+        await p.start("do it")
+        await _done(p)
+        p.attend_until = 0
+        return ahead
+    n = asyncio.run(run())
+    asked = [s for s in w["sent"][n:] if s["options"]["num_predict"] > 1]
+    assert len(asked) == 2 and all(s["options"]["num_ctx"] and s["options"]["num_batch"] == pilot_mod.BATCH for s in w["sent"])  # or Ollama reloads it
+    before = _video(w["sent"][n - 1])
+    assert len(before) >= 2 and _video(asked[0]) == before  # nothing new to read but the words
+    assert not asked[0]["messages"][-1].get("images") and asked[0]["messages"][-1]["content"].startswith("Task: do it")
+    after = _video(asked[1])
+    assert after[:len(before)] == before and len(after) > len(before)
+    assert after[-1]["content"].endswith("You did: Click OK. The screen now:")  # and no pixel positions: it would mix them with its own
+    assert "captured at" not in asked[1]["messages"][-1]["content"] and "live video" in asked[1]["messages"][0]["content"]
+
+
+def _size(b64):
+    import base64
+    return Image.open(io.BytesIO(base64.b64decode(b64))).size
+
+
+def test_frames_are_square_and_clicks_land_where_they_should(watcher):
+    """On a wide screen the model measured both ways by the width and missed nearly everything (1 of 10)."""
+    w, scr = watcher, watcher["screen"]
+    scr.size = (4096, 1440)
+    scr.frame = lambda fresh=0.0: asyncio.sleep(0, _jpeg(4096, 1440, len(scr.log)))
+    w["replies"] = ['click "OK" 250 750', 'done "ok"']
+    _go(w)
+    assert all(_size(m["images"][0]) == (1152, 1152) for s in w["sent"] for m in _video(s))
+    x, y = [e for e in scr.log if e[0] == "move"][-1][1:]
+    assert abs(x - 1024) < 5 and abs(y - 1080) < 5
+
+
+def test_a_wide_screen_is_square_for_pictures_too_and_a_usual_one_isnt(world):
+    scr = world["screen"]
+    for size, want in (((4096, 1440), (1280, 1280)), ((1920, 1080), (1280, 720))):
+        world["sent"].clear()
+        scr.size, scr.log = size, []
+        scr.frame = lambda fresh=0.0, size=size: asyncio.sleep(0, _jpeg(*size, len(scr.log)))
+        world["replies"] = ['done "ok"']
+        _go(world)
+        assert _size(_video(world["sent"][0])[0]["images"][0]) == want
+
+
+def test_simple_things_need_no_model(watcher, monkeypatch):
+    monkeypatch.setattr(ollama, "list_models", lambda: asyncio.sleep(0, []))
+    _, evs = _go(watcher, "open Notes")
+    assert ("open", "Notes") in watcher["screen"].log and _of(evs, "end")[-1]["outcome"] == "done"
+
+
+def test_it_watches_while_it_waits(watcher, monkeypatch):
+    monkeypatch.setattr(pilot_mod, "GLANCE", 0.2)
+    w, scr = watcher, watcher["screen"]
+    w["replies"] = ["wait 1500"] + ['done "ok"'] * 9
+
+    def hook(p, ev):
+        if ev["type"] == "action":
+            asyncio.get_running_loop().call_later(0.3, scr.log.append, "a page is loading")
+    _go(w, hook=hook)
+    assert any(s["options"]["num_predict"] == 1 for s in w["sent"])
+    assert [s for s in w["sent"] if s["options"]["num_predict"] > 1][1:]
+
+
+def test_pictures_when_you_say_so_or_the_model_cant_watch(watcher, monkeypatch):
+    monkeypatch.setitem(config.OVERRIDES, "computer_sees", "pictures")
+    watcher["replies"] = ['click "OK" 500 500', 'done "ok"']
+    _go(watcher)
+    assert [len(_video(s)) for s in watcher["sent"]] == [1, 1] and watcher["sent"][1]["messages"][-1]["images"]
+    from prism.computer.video import can_watch
+    assert can_watch({"family": "qwen35"}) and not can_watch({"family": "gemma4"}) and not can_watch({})
+
+
+def test_the_video_starts_over_when_the_model_forgot_it(watcher, monkeypatch):
+    """Someone chatted with the model meanwhile: sending every old frame again would take seconds."""
+    from prism.computer.engine import ModelDoor
+    d = ModelDoor(None)
+    d.live, d.system = True, "Rules."
+    fields = {"model": "vis", "options": {"num_ctx": 16384}}
+
+    async def run():
+        for i in range(3):
+            await d.read_ahead(_jpeg(n=i), fields)
+        assert [len(_video(s)) for s in watcher["sent"]] == [1, 2, 3]
+        monkeypatch.setattr(ollama, "used", ollama.used + 1)
+        await d.read_ahead(_jpeg(n=4), fields)
+        assert len(_video(watcher["sent"][-1])) == 1
+        for i in range(5, 200):
+            await d.read_ahead(_jpeg(1280, 720, i), fields)
+        sizes = [len(_video(s)) for s in watcher["sent"][5:]]
+        assert max(sizes) <= 12 and min(sizes[3:]) >= 3  # it never outgrows the context, and keeps the last frames
+    asyncio.run(run())
+
+
+def test_a_closed_practice_screen_doesnt_keep_anyone_waiting():
+    """A screenshot asked for as the browser closed waited 10 s for an answer, and the next task with it."""
+    from prism.tools.testing import CDP
+
+    class Gone:
+        async def send(self, _):
+            pass
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(0.05)
+            raise StopAsyncIteration
+
+    async def run():
+        t0 = time.time()
+        with pytest.raises(ConnectionError):
+            await CDP(Gone()).send("Page.captureScreenshot", timeout=5)
+        assert time.time() - t0 < 1
+    asyncio.run(run())
 
 
 def test_the_bars_own_movement_isnt_the_screen_changing(world, monkeypatch):

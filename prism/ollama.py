@@ -279,8 +279,13 @@ def same_batch(body: bytes) -> bytes:
         return body
 
 
+used = 0  # goes up with every request to a model, so the Computer tab knows if its model still remembers the screen
+
+
 async def chat_stream(payload: dict) -> AsyncIterator[dict]:
+    global used
     await ensure()
+    used += 1
     if payload.get("model") in BATCH:
         payload = {**payload, "options": _batched(payload["model"], payload.get("options"))}
     async with httpx.AsyncClient(base_url=base(), timeout=httpx.Timeout(None, connect=10)) as c:
@@ -306,7 +311,9 @@ async def chat_stream(payload: dict) -> AsyncIterator[dict]:
 
 async def complete(model: str, messages: list[dict], options: dict | None = None, fmt=None, timeout: float = 180) -> str:
     """Non-streaming helper (titles, summaries)."""
+    global used
     await ensure()
+    used += 1
     async with httpx.AsyncClient(base_url=base(), timeout=httpx.Timeout(timeout, connect=10)) as c:
         body = {"model": model, "messages": messages, "stream": False, "options": _batched(model, options), "think": False}
         if fmt:

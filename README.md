@@ -245,10 +245,21 @@ the Code agent's shell, venv paths, memory and CPU readouts, and restarting afte
   Ollama, so it uses the model, context size and (borrowed) GPU you picked in Prism.
 
   Speed: a model that's partly outside the graphics card spends most of a step reading the picture, so the
-  Computer tab loads it with a bigger batch (`num_batch` 1024; every other request for that model asks for the same,
+  Computer tab loads it with a bigger batch (`num_batch` 1312; every other request for that model asks for the same,
   or Ollama would reload it), and while you talk, type or have just finished a task it reads the instructions and the
-  screen ahead (`Pilot.attend`): only your words are left when you ask. (For a task's first step the picture is a message of its own, or the model reads it again; later steps keep picture
-  and words together, which local models follow better.) Requests that come mid-task go into the
+  screen ahead (`Pilot.attend`): only your words are left when you ask.
+
+  Video: Qwen models watch the screen (`prism/computer/video.py`; Settings → How it sees). Ollama takes no video files,
+  so Prism plays the screen to the model the way Qwen was taught video: a message for each frame, with its time and what
+  the model itself had just done. Frames go after the ones it has seen, so only the newest is ever read: small ones
+  (about 0.7 s) while things move, a full one (1.3 s) once the screen is still. Every frame is stretched to a square:
+  models measured both ways by the longer side, which put every click on a very wide screen in the wrong place. It watches while you talk, during a `wait`, and
+  while it's paused or asking you something; during its own actions it sees the result of each reply, not every moment
+  in between. The video starts over when it would fill the context or when a chat used the model in between.
+  Other models, and "Pictures", get one screenshot a step: for a task's first step as a message of its own, later
+  together with the words, which they follow better.
+
+  Requests that come mid-task go into the
   running task (`input.text.add` in Freefall) and are picked up at its next look at the screen.
 
   Speech: `prism/voice.py` adds faster-whisper and its model the first time you turn it on

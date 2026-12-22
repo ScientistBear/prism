@@ -17,6 +17,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -25,6 +26,7 @@ import time
 from pathlib import Path
 
 from .. import config, ollama, system
+from .video import TOLD, Video
 
 log = logging.getLogger("prism.computer")
 
@@ -130,6 +132,11 @@ class ModelDoor:
         self.system = ""  # Freefall's instructions, as last sent: what every request starts with
         self.read = b""   # the picture the model has already read
         self.reading = asyncio.Lock()
+        self.live = False      # show it the screen as video (video.py), not one picture at a time
+        self.video = Video()
+        self.used = -1         # ollama.used when it last read the video: if that moved on, someone else had the model
+        self.seen_at = 0.0
+        self.answering = 0
         self.server: asyncio.Server | None = None
         self.port = 0
 
@@ -170,11 +177,42 @@ class ModelDoor:
             except (ConnectionError, OSError):
                 pass
 
+    @property
+    def occupied(self) -> bool:
+        """The model is reading or writing for the engine."""
+        return self.answering > 0 or self.reading.locked()
+
+    def _room(self, fields: dict) -> int:
+        """Tokens the video may take: the rest is for the instructions, your words and the answer."""
+        return max(1500, min(10000, int((fields.get("options") or {}).get("num_ctx") or 8192) - 5500))
+
+    def _fresh(self):
+        """Someone else used the model, or it was a while ago: what it saw is gone, and reading it all again would
+        cost seconds, so the video starts over."""
+        if self.used != ollama.used or (self.video.frames and time.time() - self.seen_at > 120):
+            self.video.clear()
+
     async def read_ahead(self, jpeg: bytes, fields: dict):
         """Have the model read the instructions and this picture now, so when you say what you want only your
         words are left to read (0.3 s instead of 1.5 on a model that's partly outside the graphics card)."""
         async with self.reading:
-            if not self.system or jpeg == self.read:
+            if not self.system or self.answering:
+                return
+            if self.live:
+                self._fresh()
+                if jpeg == self.video.last:
+                    return
+                self.video.add(jpeg, self._room(fields) * 2 // 3, keep=2)  # so a task starts with room to spare
+                options = {**(fields.get("options") or {}), "temperature": 0, "num_predict": 1}
+                try:
+                    async for _ in ollama.chat_stream({"messages": self._watched(), **fields, "options": options}):
+                        pass
+                except BaseException:
+                    self.video.drop(jpeg)
+                    raise
+                self.used, self.seen_at = ollama.used, time.time()
+                return
+            if jpeg == self.read:
                 return
             msgs = to_ollama([{"role": "system", "content": self.system}, {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
@@ -183,6 +221,24 @@ class ModelDoor:
             async for _ in ollama.chat_stream({"messages": msgs, **fields, "options": options}):
                 pass
             self.read = jpeg
+
+    def _watched(self) -> list[dict]:
+        return [{"role": "system", "content": self.system + TOLD}, *self.video.messages()]
+
+    async def _with_video(self, messages: list[dict], fields: dict) -> list[dict]:
+        """The engine's request with the video in place of its screenshot (`messages`: to_ollama's, picture and words
+        together). Its screenshot is the last frame; usually the model has read that already."""
+        words = {**messages[-1], "content": re.sub(r", captured at t=[\d.]+s", "", messages[-1]["content"])}  # the engine's own clock
+        images = words.pop("images", None) or []
+        async with self.reading:  # a frame it's reading now is most likely the one
+            self._fresh()
+            if len(images) > 1:  # it asked to look closer: those pictures stay together, as it numbers them
+                return [*self._watched(), {**words, "images": images}]
+            if images:
+                jpeg = base64.b64decode(images[0])
+                if jpeg != self.video.last:
+                    self.video.add(jpeg, self._room(fields))
+            return [*self._watched(), words]
 
     async def _answer(self, body: dict, w: asyncio.StreamWriter):
         async def send(ev):
@@ -193,6 +249,7 @@ class ModelDoor:
             return {"id": "prism", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": None, **kw}]}
 
         t0, usage = time.time(), {}
+        self.answering += 1
         ready = asyncio.ensure_future(self.prepare())
         try:
             while not (await asyncio.wait({ready}, timeout=5))[0]:
@@ -201,13 +258,19 @@ class ModelDoor:
             fields = ready.result()
             if self.on_request:
                 self.on_request()
-            messages = to_ollama(body.get("messages") or [], first="Confirmed commands: none" in str((body.get("messages") or [""])[-1]))
+            asked = body.get("messages") or []
+            messages = to_ollama(asked, first=not self.live and "Confirmed commands: none" in str((asked or [""])[-1]))
             self.system = next((m["content"] for m in messages if m["role"] == "system"), "")
+            if self.live and messages:
+                messages = await self._with_video(messages, fields)
             self.read = b""  # the next picture replaces the one it read ahead
             options = {**(fields.pop("options", None) or {}), "temperature": body.get("temperature", 0.2),
                        "stop": ["<tool_call>"]}  # some models slip into their own way of calling tools
             options["num_predict"] = int(body.get("max_tokens") or 600) + (2000 if fields.get("think") else 0)
+            begun = False
             async for ev in ollama.chat_stream({"messages": messages, **fields, "options": options}):
+                if not begun:
+                    begun, self.used, self.seen_at = True, ollama.used, time.time()
                 text = (ev.get("message") or {}).get("content")
                 if text:
                     if self.on_text:
@@ -223,6 +286,7 @@ class ModelDoor:
                 raise
             await send({"error": {"message": str(e) or type(e).__name__}})
         finally:
+            self.answering -= 1
             ready.cancel()
             if self.on_done:
                 self.on_done(round((time.time() - t0) * 1000), usage)

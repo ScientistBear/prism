@@ -111,6 +111,14 @@ class CDP:
         self.reader = asyncio.ensure_future(self._read())
 
     async def _read(self):
+        try:
+            await self._messages()
+        finally:  # the browser is gone: nobody gets an answer any more, so nobody should wait for one
+            for fut in self.waiting.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("the browser closed"))
+
+    async def _messages(self):
         async for raw in self.ws:
             msg = json.loads(raw)
             if "id" in msg:

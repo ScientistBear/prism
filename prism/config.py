@@ -114,6 +114,7 @@ DEFAULTS: dict = {
     "computer_shortcut": "Ctrl+Space",  # opens the bar's panel (KDE and Windows)
     "computer_confirm": "risky",   # risky (sending, buying, deleting for good) | every (each action) | never
     "computer_detail": "fast",     # fast (1280 px screenshots) | sharp (1600 px)
+    "computer_sees": "video",      # video (it watches the screen; Qwen models) | pictures (one screenshot a step)
     "computer_think": False,       # let the model think before each step (slower)
     "computer_max_steps": 60,
     "computer_idle_minutes": 3,    # close the screen session after this long unused

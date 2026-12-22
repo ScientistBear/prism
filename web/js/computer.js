@@ -386,7 +386,10 @@ function SettingsPop({ settings, models }) {
           onBlur=${() => { if (instr !== (settings?.computer_instructions || '')) save({ computer_instructions: instr }); }} /></${Field}>
       <${Field} label="Ask before" hint="Steps that wait for you to say yes">
         <${Segmented} size="sm" value=${settings?.computer_confirm || 'risky'} options=${CONFIRM} onChange=${(v) => save({ computer_confirm: v })} /></${Field}>
-      <${Field} label="Screenshots" hint="Sharp reads small text better but each step takes longer">
+      <${Field} label="How it sees" hint="Video: it watches what happens, also before you ask (Qwen models). Pictures: one screenshot a step">
+        <${Segmented} size="sm" value=${settings?.computer_sees || 'video'} options=${[{ value: 'video', label: 'Live video' }, { value: 'pictures', label: 'Pictures' }]}
+          onChange=${(v) => save({ computer_sees: v })} /></${Field}>
+      <${Field} label="Detail" hint="Sharp reads small text better but each step takes longer">
         <${Segmented} size="sm" value=${settings?.computer_detail || 'fast'} options=${DETAIL} onChange=${(v) => save({ computer_detail: v })} /></${Field}>
       <${Field} label="Computer bar" hint="The orb, its status and its drawings on the screen it uses">
         <${Segmented} size="sm" value=${settings?.computer_bar === false ? 'off' : 'on'} options=${[{ value: 'on', label: 'Show' }, { value: 'off', label: 'Hide' }]}
