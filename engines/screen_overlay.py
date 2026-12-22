@@ -19,9 +19,7 @@ and stops it when you stop. On KDE it registers Ctrl+Space (a KWin global shortc
 from __future__ import annotations
 
 import argparse
-import io
 import json
-import math
 import signal
 import sys
 import tempfile
@@ -29,7 +27,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import wave
 from pathlib import Path
 
 import cairo
@@ -45,6 +42,9 @@ gi.require_version("WebKit2", "4.1")
 gi.require_version("Gst", "1.0")
 from gi.repository import Gdk, Gio, GLib, Gst, Gtk, GtkLayerShell, WebKit2  # noqa: E402
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "prism" / "computer"))
+from ears import Ears  # noqa: E402
+
 SERVICE = "org.prism.Overlay"
 KWIN_SCRIPT = r"""
 registerShortcut("PrismComputerBar", "Prism: type to the AI using the computer", "%s", function () {
@@ -58,18 +58,14 @@ def log(*a):
 
 
 class Recorder:
-    """The microphone at 16 kHz mono, until you stop talking (or press again)."""
+    """The microphone at 16 kHz mono, until you stop talking (or press again). With on_phrase it keeps
+    listening and hands over one thing you said after another."""
 
-    RATE = 16000
-
-    def __init__(self, source: str, on_level, on_done):
-        self.on_level, self.on_done = on_level, on_done
-        self.pcm = bytearray()
-        self.t0 = time.time()
-        self.floor, self.spoke, self.last_voice, self.finished = 0.0, False, 0.0, False
-        caps = f"audio/x-raw,format=S16LE,rate={self.RATE},channels=1"
-        self.pipe = Gst.parse_launch(f"{source} ! audioconvert ! audioresample ! {caps} ! "
-                                     "level name=lvl interval=100000000 post-messages=true ! appsink name=sink emit-signals=true sync=false")
+    def __init__(self, source: str, on_level, on_done, on_phrase=None):
+        self.on_level, self.on_done, self.on_phrase = on_level, on_done, on_phrase
+        self.ears, self.finished, self.rest = Ears(keep=bool(on_phrase)), False, b""
+        self.pipe = Gst.parse_launch(f"{source} ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,rate={Ears.RATE},channels=1 ! "
+                                     "appsink name=sink emit-signals=true sync=false")
         self.pipe.get_by_name("sink").connect("new-sample", self._sample)
         bus = self.pipe.get_bus()
         bus.add_signal_watch()
@@ -80,28 +76,27 @@ class Recorder:
         buf = sink.emit("pull-sample").get_buffer()
         ok, info = buf.map(Gst.MapFlags.READ)
         if ok:
-            self.pcm += bytes(info.data)
+            data = bytes(info.data)
             buf.unmap(info)
+            GLib.idle_add(self._sound, data)
         return Gst.FlowReturn.OK
 
-    def _message(self, _bus, msg):
-        if self.finished:
-            return
-        if msg.type == Gst.MessageType.ELEMENT and msg.get_structure().get_name() == "level":
-            st = msg.get_structure()
-            rms_db = st.get_value("rms")[0]
-            v = 10 ** (rms_db / 20) if rms_db > -120 else 0.0
-            now = st.get_value("stream-time") / 1e9  # the sound's own clock (a test file runs faster than real time)
-            if now < 0.35:
-                self.floor = min(max(self.floor, v), 0.015)  # the room's own noise (you may already be talking: capped)
-            thresh = max(0.012, self.floor * 2.5)
-            if v > thresh:
-                self.spoke, self.last_voice = True, now
-            self.on_level(min(1.0, v * 4))
-            if (self.spoke and now - self.last_voice > 1.1) or (not self.spoke and now > 7) or now > 30:
+    def _sound(self, data):
+        self.rest += data
+        while len(self.rest) >= 3200 and not self.finished:  # 100 ms at a time
+            chunk, self.rest = self.rest[:3200], self.rest[3200:]
+            level, done = self.ears.feed(chunk)
+            self.on_level(level)
+            if done and self.on_phrase and self.ears.total < 1800:
+                self.on_phrase(self.ears.wav())
+                self.ears.next()
+            elif done:
                 self.stop()
-        elif msg.type == Gst.MessageType.EOS:
-            self.stop()
+        return False
+
+    def _message(self, _bus, msg):
+        if msg.type == Gst.MessageType.EOS:
+            GLib.idle_add(lambda: (self.stop(), False)[1])  # after the sound that's still on its way
         elif msg.type == Gst.MessageType.ERROR:
             err, _ = msg.parse_error()
             log("microphone:", err.message)
@@ -113,19 +108,7 @@ class Recorder:
         self.finished = True
         self.pipe.set_state(Gst.State.NULL)
         self.pipe.get_bus().remove_signal_watch()
-        if cancel:
-            self.on_done(None, "")
-            return
-        if error or not self.spoke:
-            self.on_done(None, error)
-            return
-        out = io.BytesIO()
-        with wave.open(out, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(self.RATE)
-            w.writeframes(bytes(self.pcm))
-        self.on_done(out.getvalue(), "")
+        self.on_done(None if cancel or error or not self.ears.spoke else self.ears.wav(), "" if cancel else error)
 
 
 class Bar(dbus.service.Object):
@@ -223,17 +206,18 @@ class Bar(dbus.service.Object):
         elif t == "lost":
             self.misses = max(self.misses, 1)
         elif t == "listen":
-            self.listen(bool(msg.get("on")), bool(msg.get("cancel")))
+            self.listen(bool(msg.get("on")), bool(msg.get("cancel")), bool(msg.get("keep")))
 
     # ---------------------------------------------------------------- talking to it
 
     def js(self, code: str):
         self.view.evaluate_javascript(code, -1, None, None, None, None, None)
 
-    def listen(self, on: bool, cancel: bool = False):
+    def listen(self, on: bool, cancel: bool = False, keep: bool = False):
         if on and not self.rec:
             try:
-                self.rec = Recorder(self.mic, lambda v: self.js(f"window.prismLevel && window.prismLevel({v:.3f})"), self._heard)
+                self.rec = Recorder(self.mic, lambda v: self.js(f"window.prismLevel && window.prismLevel({v:.3f})"), self._heard,
+                                    (lambda wav: self._heard(wav, "", True)) if keep else None)
                 log("listening")
             except GLib.Error as e:
                 log("no microphone:", e.message)
@@ -241,12 +225,14 @@ class Bar(dbus.service.Object):
         elif not on and self.rec:
             self.rec.stop(cancel=cancel)
 
-    def _heard(self, wav: bytes | None, error: str):
-        self.rec = None
+    def _heard(self, wav: bytes | None, error: str, more: bool = False):
+        """What you said; `more`: it's still listening."""
+        if not more:
+            self.rec = None
         if not wav:
             self.js(f"window.prismHeard('', {json.dumps(error)})" if error else "window.prismListening('idle')")
             return
-        self.js("window.prismListening('hearing')")
+        self.js(f"window.prismListening('{'both' if more else 'hearing'}')")
 
         def send():
             text, err = "", ""
@@ -263,7 +249,7 @@ class Bar(dbus.service.Object):
             except Exception as e:  # noqa: BLE001
                 err = f"Prism didn't answer ({e.__class__.__name__})"
             log("heard:", repr(text[:80]), err)
-            GLib.idle_add(lambda: (self.js(f"window.prismHeard({json.dumps(text)}, {json.dumps(err)})"), False)[1])
+            GLib.idle_add(lambda: (self.js(f"window.prismHeard({json.dumps(text)}, {json.dumps(err)}, {json.dumps(more)})"), False)[1])
         threading.Thread(target=send, daemon=True).start()
 
     def _policy(self, _view, decision, kind):

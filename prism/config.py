@@ -109,6 +109,7 @@ DEFAULTS: dict = {
     "computer_num_ctx": 16384,     # context for a task (unless the model is already loaded with another size)
     "computer_voice": "off",       # off | system: it says what it's doing out loud
     "computer_listen": True,       # Ctrl+Space (or the mic) listens when speech recognition is set up
+    "computer_talk": "keep",       # keep (one request after another, also while it works) | once
     "computer_bar": True,          # show the Computer bar (orb, status, notes and drawings) on the screen it uses
     "computer_shortcut": "Ctrl+Space",  # opens the bar's panel (KDE and Windows)
     "computer_confirm": "risky",   # risky (sending, buying, deleting for good) | every (each action) | never

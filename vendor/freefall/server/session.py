@@ -816,6 +816,13 @@ class Session:
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.start(d["text"], user=not replay)
+            case "input.text.add":  # Prism: more for the task that's running
+                text = d["text"]
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("empty text")
+                b = self.planning
+                ok = b is not None and not self.stopping and not b.cfg.guide and b.add_request(text.strip())
+                await self.emit("input.text.added", text=text, ok=bool(ok))
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):

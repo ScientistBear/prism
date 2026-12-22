@@ -11,6 +11,7 @@ import ctypes
 import glob
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,7 +20,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from .. import config
-from . import Screen, ScreenError, draw_pointer
+from . import PAINT, Screen, ScreenError, draw_pointer
 
 log = logging.getLogger("prism.computer")
 
@@ -313,6 +314,8 @@ class WindowsScreen(Screen):
                 t = "https://" + t
             os.startfile(os.path.expanduser(t))  # noqa: S606 — the user's own computer, at their request
             return f"opened {t}"
+        if t.lower() in PAINT:
+            t = "mspaint" if shutil.which("mspaint") else "paint"
         want = t.lower()
         apps = _start_menu_apps()
         hit = (next((a for a in apps if a.stem.lower() == want), None)
@@ -321,7 +324,6 @@ class WindowsScreen(Screen):
         if hit:
             os.startfile(str(hit))  # noqa: S606
             return f"started {hit.stem}"
-        import shutil
         exe = shutil.which(t)
         if exe:
             os.startfile(exe)  # noqa: S606

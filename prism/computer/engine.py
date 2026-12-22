@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -126,6 +127,9 @@ class ModelDoor:
         self.prepare = prepare  # -> (the request's own Ollama fields), once the model is ready
         self.on_request, self.on_text, self.on_done = on_request, on_text, on_done
         self.key = secrets.token_hex(24)
+        self.system = ""  # Freefall's instructions, as last sent: what every request starts with
+        self.read = b""   # the picture the model has already read
+        self.reading = asyncio.Lock()
         self.server: asyncio.Server | None = None
         self.port = 0
 
@@ -166,6 +170,20 @@ class ModelDoor:
             except (ConnectionError, OSError):
                 pass
 
+    async def read_ahead(self, jpeg: bytes, fields: dict):
+        """Have the model read the instructions and this picture now, so when you say what you want only your
+        words are left to read (0.3 s instead of 1.5 on a model that's partly outside the graphics card)."""
+        async with self.reading:
+            if not self.system or jpeg == self.read:
+                return
+            msgs = to_ollama([{"role": "system", "content": self.system}, {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+                {"type": "text", "text": "Task:"}]}], first=True)
+            options = {**(fields.get("options") or {}), "temperature": 0, "num_predict": 1}
+            async for _ in ollama.chat_stream({"messages": msgs, **fields, "options": options}):
+                pass
+            self.read = jpeg
+
     async def _answer(self, body: dict, w: asyncio.StreamWriter):
         async def send(ev):
             w.write(b"data: " + (ev if isinstance(ev, bytes) else json.dumps(ev).encode()) + b"\n\n")
@@ -183,9 +201,13 @@ class ModelDoor:
             fields = ready.result()
             if self.on_request:
                 self.on_request()
-            options = {**(fields.pop("options", None) or {}), "temperature": body.get("temperature", 0.2)}
+            messages = to_ollama(body.get("messages") or [], first="Confirmed commands: none" in str((body.get("messages") or [""])[-1]))
+            self.system = next((m["content"] for m in messages if m["role"] == "system"), "")
+            self.read = b""  # the next picture replaces the one it read ahead
+            options = {**(fields.pop("options", None) or {}), "temperature": body.get("temperature", 0.2),
+                       "stop": ["<tool_call>"]}  # some models slip into their own way of calling tools
             options["num_predict"] = int(body.get("max_tokens") or 600) + (2000 if fields.get("think") else 0)
-            async for ev in ollama.chat_stream({"messages": to_ollama(body.get("messages") or []), **fields, "options": options}):
+            async for ev in ollama.chat_stream({"messages": messages, **fields, "options": options}):
                 text = (ev.get("message") or {}).get("content")
                 if text:
                     if self.on_text:
@@ -206,15 +228,21 @@ class ModelDoor:
                 self.on_done(round((time.time() - t0) * 1000), usage)
 
 
-def to_ollama(messages: list[dict]) -> list[dict]:
-    """OpenAI-style messages (text and image parts) as Ollama's."""
+def to_ollama(messages: list[dict], first: bool = False) -> list[dict]:
+    """OpenAI-style messages (text and image parts) as Ollama's. For a task's first step the picture gets a
+    message of its own, before the words: only then does the model remember having read it when the words
+    change. Later steps keep them together: apart, it often took a finished task for an unfinished one (5 of
+    10 against 10 of 10 right with Qwen4 35B)."""
     out = []
     for m in messages:
         c = m.get("content")
         if isinstance(c, str):
             out.append({"role": m["role"], "content": c})
             continue
-        msg = {"role": m["role"], "content": "\n".join(p.get("text", "") for p in c or [] if p.get("type") == "text")}
         images = [p["image_url"]["url"].partition("base64,")[2] for p in c or [] if p.get("type") == "image_url"]
+        if images and first:
+            out.append({"role": m["role"], "content": "The screen now:", "images": images})
+            images = []
+        msg = {"role": m["role"], "content": "\n".join(p.get("text", "") for p in c or [] if p.get("type") == "text")}
         out.append({**msg, **({"images": images} if images else {})})
     return out

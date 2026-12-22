@@ -33,11 +33,19 @@ NAMED_KEYS = {"ctrl", "alt", "shift", "super", "enter", "esc", "tab", "backspace
 MODIFIERS = ("ctrl", "alt", "shift", "super")
 
 
+PAINT = {"paint", "ms paint", "mspaint", "microsoft paint", "a paint app", "paint app", "a paint program", "paint program", "prism paint"}
+
+
+def paint_url() -> str:
+    """Prism's own little paint program (web/paint.html), for a computer that has none."""
+    return bar_url("").replace("overlay.html?kind=", "paint.html") if os.environ.get("PRISM_PORT") else ""
+
+
 def bar_url(kind: str) -> str:
     """Where Prism serves the Computer bar (web/overlay.html) for a screen; empty when it's turned off."""
     from .. import config
     port = os.environ.get("PRISM_PORT")
-    if not port or not config.get("computer_bar", True):
+    if not port or (kind and not config.get("computer_bar", True)):
         return ""
     host = os.environ.get("PRISM_HOST") or "127.0.0.1"
     host = "127.0.0.1" if host in ("0.0.0.0", "::", "localhost") else host
@@ -153,9 +161,9 @@ class Screen:
 
     async def drag_to(self, x: float, y: float, seconds: float):
         await self._button("left", True)
-        await asyncio.sleep(0.08)
-        await self.glide(x, y, max(seconds, 0.3))
-        await asyncio.sleep(0.08)
+        await asyncio.sleep(0.04)
+        await self.glide(x, y, max(seconds, 0.1))
+        await asyncio.sleep(0.05)  # so what's under it notices before the button comes up
         await self._button("left", False)
 
     async def scroll(self, dx: int, dy: int):

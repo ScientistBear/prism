@@ -19,7 +19,7 @@ import time
 import uuid
 
 from .. import config, ollama, system
-from . import Screen, ScreenError, distance, get, resize_jpeg, speak
+from . import PAINT, Screen, ScreenError, distance, get, paint_url, resize_jpeg, speak
 from .engine import ModelDoor, engine
 
 from freefall.commands import Command, parse_line  # noqa: E402
@@ -31,6 +31,8 @@ log = logging.getLogger("prism.computer")
 SPEEDS = {"deliberate": (1.0, 14), "balanced": (0.5, 40), "fast": (0.2, 0), "instant": (0.0, 0)}
 SPEEDS.update(slow=SPEEDS["deliberate"], normal=SPEEDS["balanced"])  # the names it had before
 DETAIL = {"fast": 1280, "sharp": 1600}
+BATCH = 1024     # how much the model reads at once: a whole picture (Ollama's own 512 takes two goes)
+ATTEND = 40      # seconds it keeps an eye on the screen after you talk, open the bar or finish a task
 TYPE_LIMIT = 18  # seconds: Freefall waits 30 for a line, so long text goes in faster
 
 # what you say while it works
@@ -38,6 +40,8 @@ STOP = {"stop", "stop it", "stop now", "stop that", "cancel", "abort", "never mi
 PAUSE = {"wait", "pause", "hold on", "hang on", "one moment", "one second"}
 RESUME = {"resume", "continue", "carry on", "go on", "keep going", "go ahead"}
 YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "do it", "go ahead", "yes please", "please do", "confirm", "allow"}
+# said mid-task, these change what it's doing: it stops and starts again with them (anything else is added on)
+CHANGE = re.compile(r"^(no|nope|not|wait|actually|sorry|wrong|don't|dont|do not)\b|\binstead\b")
 NO = {"no", "nope", "no thanks", "don't", "do not", "dont", "deny", "don't do it"}
 
 KEYS = {"cmd": "super", "control": "ctrl", "option": "alt", "return": "enter", "escape": "esc", "delete": "backspace",
@@ -60,6 +64,16 @@ def browser_name(window: dict) -> str | None:
     app = str(window.get("app") or "")
     tail = re.split(r" [-–—] ", str(window.get("title") or ""))[-1]  # Windows only gives the title
     return next((n for n in (app, app.split(".")[-1], app.replace("-", " "), app.split("-")[0], tail) if is_browser(n)), None)
+
+
+def platform_name(kind: str) -> str:
+    return "windows" if system.WINDOWS and kind != "practice" else "linux"
+
+
+def instructions(kind: str) -> str:
+    """What Freefall will tell the model first (the same words it sends), to read ahead before the first task."""
+    from freefall.brain.prompt import system_prompt
+    return system_prompt("norm1000", platform=platform_name(kind), app_client=True, draw=True, draw_visible=True)
 
 
 def describe(cmd: Command) -> tuple[str, str]:
@@ -155,9 +169,16 @@ class Pilot:
         self.door = ModelDoor(self._ready, self._thinking, None, self._thought)
         self.seq = 0
         self.last_frame: tuple = ()       # (jpeg, small gray copy, (w, h), pointer)
+        self.frame_of: tuple = ()         # which screen that is
         self.held: list[str] = []
         self.turn: asyncio.Future | None = None  # the task Freefall is on: -> (outcome, summary)
         self.turn_id = None
+        self.adding: list[str] = []  # said while it works, on its way to Freefall
+        self.added = asyncio.Event()
+        self.said_more: list[str] = []
+        self.look = asyncio.Lock()
+        self.attend_until = 0.0
+        self.attending: asyncio.Task | None = None
         self.at_it: set = set()   # the tasks Freefall has going ("sent": it hasn't said yet)
         self.free = asyncio.Event()  # it has none
         self.free.set()
@@ -202,7 +223,7 @@ class Pilot:
         self.cancel = asyncio.Event()
         self.resume = asyncio.Event()
         self.resume.set()
-        self.inbox, self.current, self.steps, self.pause_reason = [], text, 0, ""
+        self.inbox, self.adding, self.current, self.steps, self.pause_reason = [], [], text, 0, ""
         self.emit({"type": "task", "id": uuid.uuid4().hex[:8], "text": text, "kind": self.kind, "t": time.time()})
         self._set("starting")
         self.task = asyncio.create_task(self._run(text))
@@ -224,13 +245,25 @@ class Pilot:
             self.say(text)
 
     def say(self, text: str):
-        """A message while it's working: it takes it in and carries on (even if it was paused)."""
-        self.inbox.append(text)
+        """Something more while it's working. It joins the task without stopping it; if the task turns out to be
+        over, it's the next one. A change of mind ("no, make it blue") stops what it's doing first."""
         self.emit({"type": "say", "text": text, "t": time.time()})
+        self.said_more.append(text)
         if self.state == "paused":
+            self.inbox.append(text)
             self.do_resume()
-        else:
+        elif self.pending or CHANGE.search(plain(text)):
+            self.inbox.append(text)
             self._halt()
+        elif self.turn_id is not None and self.turn and not self.turn.done():
+            self._add(text)
+        else:
+            self.inbox.append(text)
+
+    def _add(self, text: str):
+        self.adding.append(text)
+        self.added.clear()
+        self._later(self._send("input.text.add", text=text))
 
     def stop(self):
         if not self.busy():
@@ -359,7 +392,9 @@ class Pilot:
         try:
             s = {**config.load(), **config.OVERRIDES}
             model, info = await self._pick_model(s)
-            if any(m["name"] == model for m in await ollama.running()):
+            fresh = model not in ollama.BATCH  # loaded some other way: once more, reading in bigger bites
+            ollama.BATCH.setdefault(model, BATCH)
+            if not fresh and any(m["name"] == model for m in await ollama.running()):
                 return model
             await self._free_card(s)
             await ollama.load(model, await self._context(model, s, info), s.get("keep_alive", "15m"))
@@ -378,10 +413,52 @@ class Pilot:
         if not any(m["name"] == self.model for m in await ollama.running()):
             self.emit({"type": "notice", "text": f"Loading {self.model.split('/')[-1]}… the first step takes longer."})
             await self._free_card(s)
-        fields = {"model": self.model, "options": {"num_ctx": await self._context(self.model, s, info)}, "keep_alive": s.get("keep_alive", "15m")}
+        return await self._fields(self.model, s, info)
+
+    async def _fields(self, model: str, s: dict, info: dict) -> dict:
+        ollama.BATCH.setdefault(model, BATCH)
+        fields = {"model": model, "options": {"num_ctx": await self._context(model, s, info), "num_batch": BATCH}, "keep_alive": s.get("keep_alive", "15m")}
         if info.get("thinking"):
             fields["think"] = ollama.think_value(info, bool(s.get("computer_think")), "low")
         return fields
+
+    # ---------------------------------------------------------------- reading the screen ahead
+
+    def attend(self, kind: str = "", seconds: float = ATTEND):
+        """You're talking to it, or about to: keep the model up to date with the screen, so it starts at once."""
+        if not self.busy() and kind in ("desktop", "practice"):
+            self.kind = kind
+        self.attend_until = max(self.attend_until, time.time() + seconds)
+        if self.attending is None or self.attending.done():
+            self.attending = asyncio.ensure_future(self._attend())
+
+    async def _attend(self):
+        ready_at, fields = 0.0, {}
+        while time.time() < self.attend_until:
+            await asyncio.sleep(0.3)
+            screen = get(self.kind)
+            from ..generate import generator
+            if any(j.status == "running" for j in list(generator.jobs.values())):
+                continue  # the graphics card is making a picture
+            if self.busy() or (await screen.status()).get("state") != "live":
+                continue
+            try:
+                s = {**config.load(), **config.OVERRIDES}
+                if time.time() - ready_at > 20:
+                    if not await self.warm():
+                        return
+                    model, info = await self._pick_model(s)
+                    fields, ready_at = await self._fields(model, s, info), time.time()
+                    await self._connect(s, screen)
+                before = self.last_frame[0] if self.last_frame else None
+                async with self.look:
+                    if not self.busy():
+                        await self._see(screen, DETAIL.get(s.get("computer_detail") or "fast", 1280))
+                if self.last_frame[0] == before:  # it has settled
+                    await self.door.read_ahead(before, fields)
+            except Exception as e:  # noqa: BLE001
+                log.info("computer: not reading the screen ahead (%s)", e)
+                return
 
     def _thinking(self):
         self.steps += 1
@@ -437,12 +514,16 @@ class Pilot:
                          # Drive (the real mouse and keyboard) is what sharing your screen with Prism allows
                          modes=["dry-run", "drive"], mode="drive", drive_consent=True, input_backend="prism", capture="screen",
                          capabilities=["draw", "draw.visible"], confirmations=confirm != "never",
-                         platform="windows" if system.WINDOWS and screen.kind != "practice" else "linux", app_notes=False, **fields)
+                         platform=platform_name(screen.kind), app_notes=False, **fields)
         first = json.loads(await asyncio.wait_for(self.ws.recv(), 10))
         if first.get("type") != "session.created" or first["data"].get("owner_proof") != expect:
             await self._hang_up()
             raise RuntimeError("Freefall didn't accept the connection.")
-        self.ws_for, self.seq, self.last_frame, self.held = want, 0, (), []
+        self.ws_for, self.seq, self.held = want, 0, []
+        if self.frame_of != (screen.kind, w, h):
+            self.frame_of, self.last_frame = (screen.kind, w, h), ()
+        if not self.door.system:
+            self.door.system = instructions(screen.kind)
         self.reader = asyncio.create_task(self._read(self.ws))
         await self._send("memory.set", text=self._about(screen, s))
 
@@ -450,8 +531,8 @@ class Pilot:
         """What Freefall is told about this computer (its "memory", which also lets it keep earlier tasks in mind)."""
         from datetime import datetime
         if screen.kind == "practice":
-            where = ("The practice screen: a pretend desktop with Notes, Files, Calculator and Mail icons on the left. "
-                     'open "Notes" and so on works for those four apps.')
+            where = ("The practice screen: a pretend desktop with Notes, Files, Calculator, Mail and Paint icons on the left. "
+                     'open "Notes" and so on works for those five apps.')
         else:
             where = "Windows." if system.WINDOWS else "Linux with a KDE Plasma desktop."
         mine = str(s.get("computer_instructions") or "").strip()
@@ -522,6 +603,13 @@ class Pilot:
                 self.acting = asyncio.ensure_future(self._lines(d.get("cmds") or []))
         elif kind == "confirm.request" and live:
             self._question(d)
+        elif kind == "input.text.added":
+            if d.get("text") in self.adding:
+                self.adding.remove(d["text"])
+                if not d.get("ok"):  # it had just finished: that's the next task
+                    self.inbox.append(d["text"])
+            if not self.adding:
+                self.added.set()
         elif kind == "say" and live:
             self.said.append(d["text"])
             self._first_step()
@@ -540,6 +628,9 @@ class Pilot:
         elif kind == "task.updated" and live and d.get("origin") == "user":
             if self.turn_id is None and d["state"] == "active":
                 self.turn_id = d["task_id"]
+                for text in self.inbox:  # said while it was starting
+                    self._add(text)
+                self.inbox = []
             elif d["task_id"] == self.turn_id and d["state"] in ("done", "stopped"):
                 notes = d.get("notes") or []
                 last = notes[-1] if isinstance(notes, list) and notes else ""
@@ -582,25 +673,34 @@ class Pilot:
         w, h = self.last_frame[2]
         return [round(x / w * 1000, 1), round(y / h * 1000, 1)]
 
+    async def _see(self, screen: Screen, side: int, force: bool = True):
+        """Look at the screen. What changed since the last look ([x, y, w, h]), None when nothing did (the last
+        picture stays, to the byte), or False when a line started meanwhile."""
+        cur = (await screen.state()).get("cursor")
+        jpeg = await screen.frame(fresh=0.06)
+        small, size, gray, rect, spot = await asyncio.to_thread(
+            _look, jpeg, side, self.last_frame, cur and (cur[0] / screen.size[0], cur[1] / screen.size[1]), screen.size[0])
+        if self.doing and not force:
+            return False
+        if rect is not None:
+            self.last_frame = (small, gray, size, spot)
+        return rect
+
     async def _frame(self, screen: Screen, side: int, force: bool = False):
         """Send the screen as it is now, saying what part changed (an unchanged picture goes as it was)."""
         at = time.time()
-        cur = (await screen.state()).get("cursor")
-        jpeg = await screen.frame(fresh=0.06)
-        if self.doing and not force:
-            return  # a line started meanwhile
-        small, size, gray, rect, spot = await asyncio.to_thread(_look, jpeg, side, self.last_frame, cur and (cur[0] / screen.size[0], cur[1] / screen.size[1]), screen.size[0])
-        if rect is None:
-            if not force and time.time() - self.sent_at < 1.0:
-                return
-            small, rect = self.last_frame[0], []
-        else:
-            self.last_frame = (small, gray, size, spot)
+        async with self.look:
+            rect = await self._see(screen, side, force)
+        if rect is False or (rect is None and not force and time.time() - self.sent_at < 1.0):
+            return
+        small, _, size, _ = self.last_frame
+        if force:  # it may have changed since the last one that was sent
+            rect = [0, 0, *size]
         self.seq += 1
         self.sent_at = time.time()
         if self.ws:
             await self.ws.send(HEADER.pack(1, self.sent_at, self.seq) + small)
-            await self._send("media.frame.meta", seq=self.seq, width=size[0], height=size[1], display=1, scale=1, changed_rect=rect, captured=at,
+            await self._send("media.frame.meta", seq=self.seq, width=size[0], height=size[1], display=1, scale=1, changed_rect=rect or [], captured=at,
                              **({"pointer": self.last_frame[3]} if self.last_frame[3] else {}))
 
     async def _watch(self, screen: Screen, side: int):
@@ -668,12 +768,13 @@ class Pilot:
                 self._set("running")
             asked = text
             self.did, self.thought = [], 0
+            again = False
             while not self.cancel.is_set():
                 await self.resume.wait()
                 if self.cancel.is_set():
                     break
-                extra, self.inbox = self.inbox, []
-                if extra:
+                if again and self.inbox:
+                    extra, self.inbox = self.inbox, []
                     text += "\nThe user added while you worked: " + " / ".join(extra)
                     asked = text
                 if self.did:
@@ -689,17 +790,24 @@ class Pilot:
                     await asyncio.wait_for(self.free.wait(), 5)
                 except asyncio.TimeoutError:
                     raise RuntimeError("Freefall is still busy with the last thing. Try again.") from None
+                again = True
                 if self.turn.done():  # you said something else (or stop) meanwhile
-                    if self.cancel.is_set():
-                        break
                     continue
                 self._going("sent", True)
                 await self._send("input.text.append", text=asked[:4000], **({"pointer": {"x": where[0], "y": where[1]}} if where else {}))
                 outcome, summary = await self.turn
-                if outcome != "stopped" or not (self.inbox or not self.resume.is_set()):
-                    if outcome == "stopped" and not self.cancel.is_set():
-                        continue  # paused and resumed at once
+                if outcome == "stopped":
+                    continue  # paused, or you changed your mind (or stop: that ends the loop)
+                if self.adding:  # did what you just said make it into this one?
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(self.added.wait(), 1.5)
+                if not self.inbox or self.cancel.is_set() or not self.reader or self.reader.done():
                     break
+                self._finish(outcome, summary)  # what you said meanwhile is the next task
+                text = asked = self.current = self.inbox.pop(0)
+                self.steps, self.did, self.thought, again = 0, [], 0, False
+                self.emit({"type": "task", "id": uuid.uuid4().hex[:8], "text": text, "kind": self.kind, "t": time.time(), "said": True})
+                self._set("running")
         except asyncio.CancelledError:
             outcome = "stopped"
         except (ScreenError, ollama.OllamaError, RuntimeError, OSError) as e:
@@ -717,15 +825,22 @@ class Pilot:
             await self._let_go(screen)
             if self.cancel.is_set() and outcome not in ("done", "failed"):
                 outcome, summary = "stopped", ""
-            if outcome == "refused":
-                outcome = "stopped"
-            if outcome == "failed":
-                self.emit({"type": "error", "text": summary})
-            self.turn = None
-            self.emit({"type": "end", "outcome": outcome, "summary": summary, "steps": self.steps, "t": time.time(),
-                       **({"instant": True} if outcome == "done" and self.thought == 0 else {})})
+            self._finish(outcome, summary)
+            self.turn, self.turn_id = None, None
+            left, self.inbox, self.adding = [*self.inbox, *self.adding], [], []
             self.current = ""
             self._set("idle")
+            if left and not self.cancel.is_set():  # said in the very last moment
+                asyncio.get_running_loop().call_soon(lambda: self._later(self.start(" / ".join(left), self.kind)))
+            self.attend(seconds=20)
+
+    def _finish(self, outcome: str, summary: str):
+        if outcome == "refused":
+            outcome = "stopped"
+        if outcome == "failed":
+            self.emit({"type": "error", "text": summary})
+        self.emit({"type": "end", "outcome": outcome, "summary": summary, "steps": self.steps, "t": time.time(),
+                   **({"instant": True} if outcome == "done" and self.thought == 0 else {})})
 
     # ---------------------------------------------------------------- doing what it's told
 
@@ -800,8 +915,9 @@ class Pilot:
         elif v == "move":
             await go(a["x"], a["y"], 0.3 if "mouse" in self.held else 1)
         elif v == "drag":
-            await go(a["x1"], a["y1"])
-            await screen.drag_to(*px(a["x2"], a["y2"]), glide_s or 0.3)
+            await go(a["x1"], a["y1"], 0.4)
+            far = distance(px(a["x1"], a["y1"]), px(a["x2"], a["y2"])) / max(W, 1)
+            await screen.drag_to(*px(a["x2"], a["y2"]), 0.1 + min(far, 0.5) * (glide_s + 0.1))  # quick: a drawing is dozens
         elif v == "scroll":
             await go(a["x"], a["y"], 0.6)
             await screen.scroll(_notches(a["dx"]), _notches(a["dy"]))
@@ -814,15 +930,22 @@ class Pilot:
             await self._hold(screen, v == "hold", a)
         elif v == "open":
             before = await self._report(screen)
-            await screen.open(a["text"])
-            for _ in range(25):  # until its window is in front (it may take a moment, or already be there)
+            try:
+                await screen.open(a["text"])
+            except ScreenError:
+                if plain(a["text"]) not in PAINT or not paint_url():
+                    raise
+                await screen.open(paint_url())  # no paint program here: Prism's own
+            for _ in range(15):  # until its window is in front (it may take a moment, or already be there)
                 await asyncio.sleep(0.1)
                 now = await self._report(screen)
                 if now and now != before:
                     break
             return {"open": "url" if "://" in a["text"] else "app"}
         elif v == "wait":
-            await asyncio.sleep(a["ms"] / 1000)
+            n, t1 = len(self.said_more), time.time() + a["ms"] / 1000
+            while time.time() < t1 and len(self.said_more) == n:  # (you saying something more ends it)
+                await asyncio.sleep(0.05)
         elif v == "copy":
             raise ValueError("bad_command: copying a picture isn't available here")
         elif v not in ("say", "done", "note", "task", "inspect"):

@@ -404,6 +404,20 @@ def find_app(name: str) -> tuple[Path, str] | None:
     return (best[1], best[2]) if best else None
 
 
+# what you may call an app that has another name here
+ALIASES = {"paint": ("kolourpaint", "pinta", "drawing", "krita", "gimp"), "notepad": ("kate", "kwrite", "text editor", "gedit"),
+           "file explorer": ("dolphin", "files", "nautilus"), "explorer": ("dolphin", "files", "nautilus"),
+           "file manager": ("dolphin", "files", "nautilus"), "browser": ("firefox", "chrome", "brave", "chromium"),
+           "word": ("writer",), "excel": ("calc",), "powerpoint": ("impress",), "task manager": ("system monitor",)}
+
+
+def find_any(name: str) -> tuple[Path, str] | None:
+    hit = find_app(name)
+    want = name.lower().removeprefix("microsoft ").removeprefix("ms ").removeprefix("the ").strip()
+    want = "paint" if want in ("mspaint", "paint app", "paint program", "a paint app", "a paint program") else want
+    return hit or next((h for h in map(find_app, (want, *ALIASES.get(want, ()))) if h), None)
+
+
 def open_target(target: str) -> str:
     t = target.strip()
     if "://" in t or t.startswith("www.") or t.startswith("/") or t.startswith("~"):
@@ -412,7 +426,7 @@ def open_target(target: str) -> str:
         subprocess.Popen(["xdg-open", os.path.expanduser(t)], start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return f"opened {t}"
-    hit = find_app(t)
+    hit = find_any(t)
     if not hit:
         raise RuntimeError(f"no app called '{target}' is installed")
     path, title = hit

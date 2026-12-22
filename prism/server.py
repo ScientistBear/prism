@@ -629,8 +629,11 @@ async def share_ollama(k: str, path: str, request: Request):
     if path in ("api/chat", "api/generate") and config.get("smart_vram") and comfy.models_loaded:
         await comfy.free(force=True)  # the card goes back to the language model, as for chats here
         comfy.models_loaded = False
+    sent = await request.body()
+    if path in ("api/chat", "api/generate") and ollama.BATCH:
+        sent = ollama.same_batch(sent)  # as this computer loaded it, so their chat and this one's don't reload it in turn
     client = httpx.AsyncClient(base_url=config.get("ollama_url").rstrip("/"), timeout=httpx.Timeout(None, connect=10))
-    up = client.build_request(request.method, "/" + path, params=request.query_params, content=await request.body(),
+    up = client.build_request(request.method, "/" + path, params=request.query_params, content=sent,
                               headers={"content-type": request.headers.get("content-type", "application/json")})
     try:
         r = await client.send(up, stream=True)
@@ -1387,6 +1390,17 @@ async def computer_task(req: Request):
     return await _pilot().start(text[:4000], body.get("kind") or "desktop")
 
 
+@app.post("/api/computer/attend")
+async def computer_attend(req: Request):
+    """You're about to say something (the bar opened, or it's listening): read the screen ahead."""
+    try:
+        body = await req.json()
+    except ValueError:
+        body = {}
+    _pilot().attend(str(body.get("kind") or ""))
+    return {"ok": True}
+
+
 @app.get("/api/voice")
 async def voice_status():
     from . import voice
@@ -1405,7 +1419,6 @@ async def voice_transcribe(req: Request, hint: str = ""):
     """A recording (WAV, WebM, MP4...) in the body; what was said comes back."""
     from . import voice
     from .computer import speak
-    speak.quiet()  # you're talking: it stops talking
     audio = await req.body()
     if not audio:
         raise HTTPException(400, "No recording")
@@ -1419,6 +1432,10 @@ async def voice_transcribe(req: Request, hint: str = ""):
     except Exception as e:  # noqa: BLE001
         log.warning("speech recognition failed: %s", e)
         raise HTTPException(422, f"Couldn't read that recording ({e.__class__.__name__}).")
+    if speak.own_words(text):  # the microphone heard its own voice
+        return {"text": "", "own": True, "ms": round((time.time() - t0) * 1000)}
+    if text:
+        speak.quiet()  # you're talking: it stops talking
     return {"text": text, "ms": round((time.time() - t0) * 1000)}
 
 

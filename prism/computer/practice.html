@@ -35,6 +35,7 @@
   <div class="icon" data-app="files"><div class="g" style="background:#8ecae6">📁</div>Files</div>
   <div class="icon" data-app="calc"><div class="g" style="background:#cdb4db">🧮</div>Calculator</div>
   <div class="icon" data-app="mail"><div class="g" style="background:#95d5b2">✉️</div>Mail</div>
+  <div class="icon" data-app="paint"><div class="g" style="background:#ffadad">🎨</div>Paint</div>
 </div>
 
 <div class="win" id="notes" style="left:300px; top:70px; width:520px;">
@@ -60,6 +61,11 @@
     <textarea id="mbody" placeholder="Message" style="height:120px"></textarea>
     <button class="b" id="send">Send</button>
   </div>
+</div>
+
+<div class="win" id="paint" style="left:130px; top:36px; width:1120px;">
+  <div class="bar">Paint<button class="x" title="Close">×</button></div>
+  <iframe id="paintpage" title="Paint" style="display:block;width:100%;height:580px;border:0"></iframe>
 </div>
 
 <div class="dialog" id="confirm"><div class="card"><b>Delete this file for good?</b><p id="confirmname"></p>

@@ -25,6 +25,7 @@ import json
 import math
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -33,8 +34,8 @@ import tkinter.font as tkfont
 import urllib.error
 import urllib.request
 import wave
-import io
-import array
+
+from .ears import Ears
 
 WIN = sys.platform == "win32"
 KEY = "#010203"  # the colour that is see-through
@@ -51,6 +52,9 @@ WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE = 0x20, 0x8
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), "bar:", *a, flush=True)
+
+
+LISTENED = r"(please )?(stop listening|mic off|turn off the mic(rophone)?)"  # said, it's for the bar itself
 
 
 def color(name, default):
@@ -70,48 +74,12 @@ def hotkey(combo: str) -> tuple[int, int] | None:
     return (mods, vk) if vk else None
 
 
-class Ears:
-    """Where you stop talking, from 16 kHz 16-bit mono sound: the same rule as the Linux bar and the page."""
-
-    RATE = 16000
-
-    def __init__(self):
-        self.pcm = bytearray()
-        self.t, self.floor, self.spoke, self.last_voice = 0.0, 0.0, False, 0.0
-
-    def feed(self, chunk: bytes) -> tuple[float, bool]:
-        """The level (0-1) and whether it's time to stop."""
-        a = array.array("h")
-        a.frombytes(chunk[: len(chunk) // 2 * 2])
-        if sys.byteorder == "big":
-            a.byteswap()
-        if not a:
-            return 0.0, False
-        self.pcm += chunk
-        v = math.sqrt(sum(x * x for x in a) / len(a)) / 32768
-        self.t += len(a) / self.RATE
-        if self.t < 0.35:
-            self.floor = min(max(self.floor, v), 0.015)  # the room's own noise (you may already be talking: capped)
-        if v > max(0.012, self.floor * 2.5):
-            self.spoke, self.last_voice = True, self.t
-        done = (self.spoke and self.t - self.last_voice > 1.1) or (not self.spoke and self.t > 7) or self.t > 30
-        return min(1.0, v * 4), done
-
-    def wav(self) -> bytes:
-        out = io.BytesIO()
-        with wave.open(out, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(self.RATE)
-            w.writeframes(bytes(self.pcm))
-        return out.getvalue()
-
-
 class Mic:
     """The microphone, through winmm's waveIn (or a WAV file, for tests), in a thread until Ears says stop."""
 
-    def __init__(self, on_level, on_done, file: str = ""):
+    def __init__(self, on_level, on_done, file: str = "", on_phrase=None):
         self.on_level, self.on_done, self.file = on_level, on_done, file
+        self.on_phrase = on_phrase  # it keeps listening: each thing you say goes here
         self.stopping, self.cancelled = False, False
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -119,8 +87,16 @@ class Mic:
         self.cancelled = self.cancelled or cancel
         self.stopping = True
 
+    def _over(self, ears: Ears, done: bool) -> bool:
+        """You stopped talking: that's the end of it, or on to the next thing you say."""
+        if done and self.on_phrase and ears.total < 1800:
+            self.on_phrase(ears.wav())
+            ears.next()
+            return False
+        return done
+
     def _run(self):
-        ears = Ears()
+        ears = Ears(keep=bool(self.on_phrase))
         try:
             if self.file:
                 with wave.open(self.file) as w:
@@ -130,7 +106,7 @@ class Mic:
                         chunk = w.readframes(1600) or b"\0" * 3200  # then quiet
                         level, done = ears.feed(chunk)
                         self.on_level(level)
-                        if done:
+                        if self._over(ears, done):
                             break
                         time.sleep(0.01)
             else:
@@ -182,7 +158,7 @@ class Mic:
                     continue
                 level, done = ears.feed(ctypes.string_at(hd.data, hd.recorded))
                 self.on_level(level)
-                if done:
+                if self._over(ears, done):
                     break
                 w.waveInUnprepareHeader(h, ctypes.byref(hd), hs)
                 hd.flags, hd.recorded = 0, 0
@@ -257,6 +233,7 @@ class Bar:
         self.voice, self.listen_key, self.mic_file = False, True, mic_file
         self.mic: Mic | None = None
         self.listening, self.hearing, self.level = False, False, 0.0
+        self.keep, self.talked_at = True, 0.0  # it keeps listening until you say so (or nothing happens for a while)
         self.heard: list[str] = []  # what it heard (the self-test reports it)
 
         # the drawings: the whole main display, see-through, every click goes through it
@@ -345,6 +322,7 @@ class Bar:
             settings = self.api.get("/api/settings")
             self.speed = settings.get("computer_speed") or "balanced"
             self.listen_key = settings.get("computer_listen") is not False
+            self.keep = settings.get("computer_talk") != "once"
             self.voice = bool(self.api.get("/api/voice").get("ready"))
             p = st.get("pilot") or {}
             self.state, self.task = p.get("state", "idle"), p.get("task") or ""
@@ -420,6 +398,8 @@ class Bar:
                         self.draw_level()
                 elif what == "recorded":
                     self.on_recorded(*ev)
+                elif what == "phrase":
+                    self.transcribe(ev, True)
                 elif what == "heard":
                     self.on_heard(*ev)
                 elif what == "voice":
@@ -507,6 +487,8 @@ class Bar:
             return self.stop_listening()
         if self.open:
             return self.close_panel(False)
+        if self.voice and self.listen_key and self.keep:  # the keyboard stays with what you're doing
+            return self.start_listening()
         self.open_panel()
         if self.voice and self.listen_key:
             self.start_listening()
@@ -515,6 +497,7 @@ class Bar:
         def go():
             try:
                 self.q.put(("voice", bool(self.api.get("/api/voice").get("ready"))))
+                self.keep = self.api.get("/api/settings").get("computer_talk") != "once"
             except Exception:  # noqa: BLE001
                 pass
         threading.Thread(target=go, daemon=True).start()
@@ -523,13 +506,26 @@ class Bar:
         if self.listening or self.hearing or not self.voice:
             return
         self.listening, self.level = True, 0.0
-        if self.mine and self.state in ("running", "starting"):
+        if not self.keep and self.mine and self.state in ("running", "starting"):
             self.paused_for_typing = True
             self.api.send("/api/computer/pause", {"reason": "Paused while you talk."})
         self.api.send("/api/voice/quiet")
         self.mic = Mic(lambda v: self.q.put(("level", v)), lambda wav, err, cancelled: self.q.put(("recorded", (wav, err, cancelled))),
-                       self.mic_file)
+                       self.mic_file, (lambda wav: self.q.put(("phrase", wav))) if self.keep else None)
+        self.talked_at = time.time()
+        self.attend()
         self.render()
+
+    def attend(self):
+        """While it listens the model keeps up with the screen, so it starts as soon as you've said it."""
+        if not self.listening:
+            return
+        if self.keep and self.state == "idle" and time.time() - self.talked_at > 90:
+            return self.stop_listening(True)
+        if self.state != "idle":
+            self.talked_at = time.time()
+        self.api.send("/api/computer/attend", {"kind": self.kind})
+        self.root.after(20000, self.attend)
 
     def stop_listening(self, cancel=False):
         if self.mic:
@@ -549,7 +545,11 @@ class Bar:
                 self.flash_text(err or "Didn’t catch that", "bad" if err else "warn", 2.5)
             self.render()
             return
+        self.transcribe(wav)
+
+    def transcribe(self, wav, more=False):
         self.hearing = True
+        self.talked_at = time.time()
         self.render()
 
         def go():
@@ -566,22 +566,25 @@ class Bar:
                     e2 = str(ex)
             except Exception as ex:  # noqa: BLE001
                 e2 = f"Prism didn't answer ({ex.__class__.__name__})"
-            self.q.put(("heard", (text, e2)))
+            self.q.put(("heard", (text, e2, more)))
         threading.Thread(target=go, daemon=True).start()
 
-    def on_heard(self, text, err):
+    def on_heard(self, text, err, more=False):
         """What you said goes in as a task, like typing it."""
         self.hearing = False
         text = (text or "").strip()
-        if text:
+        if text and re.fullmatch(LISTENED, text.lower().strip(" .!")):
+            self.stop_listening(True)
+        elif text:
             self.heard.append(text)
-            self.close_panel(True)
+            if not more:
+                self.close_panel(True)
             self.say = ""
             if not (self.mine and self.state != "idle"):
                 self.task = text
             self.flash_text("You: " + text, "", 2.5)
             self.api.send("/api/computer/task", {"text": text, "kind": self.kind})
-        else:
+        elif err or not more:
             if self.paused_for_typing and not self.open:
                 self.api.send("/api/computer/resume")
                 self.paused_for_typing = False
@@ -590,7 +593,7 @@ class Bar:
 
     def open_panel(self):
         self.open = True
-        self.api.send("/api/computer/warm")  # the model loads while you type
+        self.api.send("/api/computer/attend", {"kind": self.kind})  # the model loads and looks while you type
         self.check_voice()
         self._styles()
         self.render()
@@ -641,12 +644,12 @@ class Bar:
     # ---------------------------------------------------------------- the bar
 
     def pill(self):
-        if self.listening:
-            return "Listening…", "listen", "listen"
         if self.hearing:
             return "Got it…", "listen", None
         if self.flash and time.time() < self.flash_until:
             return self.flash[0], self.flash[1], None
+        if self.listening and not (self.keep and self.mine and self.state in ("running", "starting", "asking")):
+            return "Listening…", "listen", "listen"
         if self.mine:
             if self.state == "asking":
                 return "Waiting for you", "warn", "stop"
@@ -655,7 +658,7 @@ class Bar:
             if self.state == "starting":
                 return "Starting…", "", "stop"
             if self.state == "running":
-                return self.say or self.task or "Working…", "", "stop"
+                return (self.say or self.task or "Working…") + (" · mic on" if self.listening else ""), "", "stop"
         return "Ready" + (" · Ctrl+Space" if not self.open else ""), "", None
 
     def render(self):

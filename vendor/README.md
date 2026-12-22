@@ -26,5 +26,13 @@ Prism's changes, marked `Prism:` in the code:
   Return, unnamed clicks and everything else still go by the whole task.
 - `brain/prompt.py`, `server/session.py`: with 0-1000 coordinates the screenshot's size in pixels and the pointer's
   position in pixels are left out, and the 0-1000 rule is repeated: local models mixed the two.
+- `server/session.py`, `brain/loop.py`: `input.text.add` adds a request to the task that's running, without stopping it;
+  a task that finishes with one waiting goes on with it.
+- `commands.py`, `brain/prompt.py`: 40 strokes a turn, not 6, and advice on drawing in one go (shape tools, colours, no
+  planning first). The planner may write `done` in the same turn when it needs nothing from the next screenshot.
+- `server/dispatch.py`: during a drawing (two strokes or more in a reply) its own strokes and the tools that light up don't
+  count as the target having changed; something covering the spot still does.
+- `commands.py`: a click whose name has no quotes (`click inside the door 500 750`) is accepted, and a sentence starting
+  with "Wait," is prose, not a bad command that drops the lines after it.
 
 To update it, copy `src/freefall` and `LICENSE` from a newer release and make those changes again.

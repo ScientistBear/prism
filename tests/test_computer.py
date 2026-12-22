@@ -172,11 +172,13 @@ def test_lines_are_done_where_the_model_points(world):
     assert abs(x - 1000) < 8 and abs(y - 250) < 8, log
     assert [a for a in log if a[0] != "move"] == [("button", "left", True), ("button", "left", False), ("text", "hello"), ("key", "ctrl", True),
                                                   ("key", "s", True), ("key", "s", False), ("key", "ctrl", False)]
+    later = world["sent"][1]["messages"]  # from the second step on, the picture and the words go together
+    assert len(later) == 2 and later[1]["images"] and "do it" in later[1]["content"]
     assert [e["label"] for e in _of(evs, "action")] == ["Click File menu", "Type “hello”", "Press ctrl+s"]
     end, = _of(evs, "end")
     assert (end["outcome"], end["summary"], end["steps"]) == ("done", "Saved.", 2) and "instant" not in end
     m = world["sent"][0]["messages"]
-    assert m[-1]["images"] and "do it" in m[-1]["content"] and "320x160" not in _asked_of_model(world)
+    assert m[-2]["images"] and "do it" in m[-1]["content"] and m[0]["content"] == pilot_mod.instructions("desktop") and "320x160" not in _asked_of_model(world)
 
 
 def test_sending_waits_for_your_ok_and_no_means_no(world):
@@ -241,10 +243,123 @@ def test_messages_while_it_works_reach_the_model(world, monkeypatch):
     assert "Always say hello first." in _asked_of_model(world, 0) and _of(evs, "end")[0]["outcome"] == "done"
 
 
+def test_what_you_add_joins_the_task_without_stopping_it(world):
+    """"Make a house" ... "and a tree": the lines on their way are finished, and the tree comes next."""
+    world["replies"] = ['click "one" 100 100\nclick "two" 200 100\nwait 400\nclick "three" 300 100\ndone "House."',
+                        'click "tree" 400 100\ndone "Tree."']
+
+    def hook(p, ev):
+        if ev["type"] == "action" and ev["label"] == "Click one":
+            p.say("and a tree")
+    p, evs = _go(world, "make a house", hook=hook)
+    assert [e["label"] for e in _of(evs, "action") if e["name"] == "click"] == ["Click one", "Click two", "Click three", "Click tree"]
+    assert all(e["ok"] for e in _of(evs, "action_done")) and len(world["sent"]) == 2
+    asked = _asked_of_model(world, 1)
+    assert "While you worked the user added: and a tree" in asked and "Task: and a tree\n(Finished just before" in asked
+    assert [e["outcome"] for e in _of(evs, "end")] == ["done"] and not p.inbox and not p.adding
+
+
+def test_a_change_of_mind_stops_what_its_doing(world):
+    world["replies"] = ['wait 3000\nclick "red" 100 100', 'click "blue" 200 100\ndone "Blue."']
+
+    def hook(p, ev):
+        if ev["type"] == "action" and ev["name"] == "wait":
+            p.say("no, make it blue")
+    t0 = time.time()
+    p, evs = _go(world, "make it red", hook=hook)
+    assert [e["label"] for e in _of(evs, "action") if e["name"] == "click"] == ["Click blue"]
+    assert "no, make it blue" in _asked_of_model(world, 1) and time.time() - t0 < 8
+
+
+@pytest.mark.parametrize("after", [0, 0.05, 0.3])
+def test_what_you_say_as_it_finishes_is_never_lost(world, after):
+    """Said in the last moments: it joins this task or becomes the next one, whichever, but once."""
+    world["replies"] = ['click "one" 100 100\ndone "One."'] + ['click "two" 200 100\ndone "Two."', 'done "ok"', 'done "ok"']
+
+    async def run():
+        p = Pilot()
+        await p.start("do one")
+        said, quiet = False, time.time()
+        while time.time() - quiet < 1.2:
+            await asyncio.sleep(0.005)
+            if not said and _of(p.log.events, "action_done"):
+                said = True
+                await asyncio.sleep(after)
+                await (p.start("do two") if not p.busy() else asyncio.sleep(0, p.say("do two")))
+            if p.busy():
+                quiet = time.time()
+        return p.log.events
+    evs = asyncio.run(run())
+    assert [e["label"] for e in _of(evs, "action")].count("Click two") == 1, evs
+    assert any("do two" in _asked_of_model(world, i) for i in range(len(world["sent"])))
+
+
+def test_the_screen_is_read_before_you_ask(world):
+    """While you talk the model reads the instructions and the screen: the task's request starts with exactly that."""
+    world["replies"] = ["x", 'done "ok"']
+
+    async def run():
+        p = Pilot()
+        p.attend("desktop", 3)
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if world["sent"] and p.door.read:
+                break
+        n = len(world["sent"])
+        await asyncio.sleep(0.8)  # nothing changes: it isn't read again
+        assert n == len(world["sent"]) == 1
+        await p.start("do it")
+        while p.busy():
+            await asyncio.sleep(0.01)
+        p.attend_until = 0
+    asyncio.run(run())
+    ahead, asked = world["sent"][0], world["sent"][1]
+    assert ahead["messages"][:2] == asked["messages"][:2] and ahead["messages"][1]["images"]
+    assert len(asked["messages"]) == 3 and asked["messages"][2]["content"].startswith("Task: do it")
+    assert ahead["options"]["num_predict"] == 1 and ahead["options"]["num_batch"] == asked["options"]["num_batch"] == 1024
+
+
+def test_everything_asks_for_the_batch_a_model_is_loaded_with(monkeypatch):
+    """Otherwise Ollama loads it again each time chat, a borrower and the Computer tab take turns."""
+    import json
+    monkeypatch.setattr(ollama, "BATCH", {"vis": 1024})
+    got = json.loads(ollama.same_batch(b'{"model": "vis", "options": {"num_ctx": 8192}}'))
+    assert got["options"] == {"num_ctx": 8192, "num_batch": 1024}
+    assert ollama.same_batch(b'{"model": "other"}') == b'{"model": "other"}' and ollama.same_batch(b"[1]") == b"[1]"
+    assert json.loads(ollama.same_batch(b'{"model": "vis", "options": {"num_batch": 64}}'))["options"]["num_batch"] == 64
+
+
+def test_a_drawing_carries_on_over_its_own_strokes():
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import stale
+    from PIL import ImageDraw
+
+    def frame(paint, t):
+        im = Image.new("RGB", (640, 360), "white")
+        paint(ImageDraw.Draw(im))
+        out = __import__("io").BytesIO()
+        im.save(out, "JPEG")
+        return type("F", (), {"jpeg": out.getvalue(), "width": 640, "height": 360, "t": t, "meta": {}})()
+    before = frame(lambda d: d.rectangle((90, 20, 150, 40), fill="blue"), 0)
+    drawn = frame(lambda d: (d.rectangle((90, 20, 150, 40), outline="gray"), d.line((100, 200, 300, 200), fill="black", width=4)), 3)
+    dialog = frame(lambda d: d.rectangle((60, 10, 500, 300), fill="navy"), 3)
+    tool, line = (parse_line(x, width=640, height=360) for x in ('click "Line tool" 120 30', "drag 100 200 100 300"))
+    assert stale(tool, before, drawn, 3) and not stale(tool, before, drawn, 3, strokes=2)  # the tool only went out
+    assert not stale(line, before, drawn, 3, strokes=2) and stale(line, before, drawn, 3)
+    assert stale(tool, before, dialog, 3, strokes=2)  # something came up over it
+
+
+def test_a_click_that_forgets_its_quotes_still_counts():
+    from freefall.commands import parse_line
+    c = parse_line("click inside the door 500 750", width=1000, height=1000)
+    assert (c.args["x"], c.args["y"], c.args["target"]) == (500, 750, "inside the door")
+    assert parse_line("Click the button at 5 6", width=1000, height=1000) is None  # a sentence
+
+
 @pytest.mark.parametrize("after", [0, 0.004, 0.015, 0.04, 0.1])
 def test_what_you_add_while_it_starts_again_isnt_lost(world, after):
     """The moment after Resume, the old request may be on its way already."""
-    world["replies"] = ["wait 3000"] * 6
+    world["replies"] = ["wait 3000"] + ["wait 300"] * 8
     state = {"done": False}
 
     def hook(p, ev):
@@ -253,7 +368,7 @@ def test_what_you_add_while_it_starts_again_isnt_lost(world, after):
             p.pause()
             p.do_resume()
             asyncio.get_running_loop().call_later(after, p.say, "also add butter")
-            asyncio.get_running_loop().call_later(after + 1.2, p.stop)
+            asyncio.get_running_loop().call_later(after + 1.5, p.stop)
     p, evs = _go(world, hook=hook)
     assert "also add butter" in _asked_of_model(world) and _of(evs, "end")[0]["outcome"] == "stopped"
 
@@ -698,7 +813,7 @@ def _speech_wav(path, talk=1.5, before=0.3, after=1.6):
 def test_the_bars_notice_when_you_stop_talking(tmp_path):
     """The rule both bars (and the page) use: send a second after you stop; give up if you never start."""
     import wave
-    from prism.computer.overlay_win import Ears
+    from prism.computer.ears import Ears
 
     def run(path):
         ears = Ears()
@@ -716,6 +831,36 @@ def test_the_bars_notice_when_you_stop_talking(tmp_path):
     assert not ears.spoke and 6.9 <= ears.t <= 7.3, ears.t  # nothing said: gives up after 7 s
     ears = run(_speech_wav(tmp_path / "now.wav", talk=2, before=0))  # talking from the very start
     assert ears.spoke and ears.t < 3.5, ears.t
+
+
+def test_an_open_microphone_hands_over_one_thing_after_another(tmp_path):
+    import wave
+    from prism.computer.ears import Ears
+    ears, said, t = Ears(keep=True), [], 0.0
+    sound = b""
+    for talk, after in ((1.2, 1.0), (0.1, 1.0), (0.9, 1.0)):  # the middle one is a knock on the desk
+        with wave.open(str(_speech_wav(tmp_path / "p.wav", talk=talk, before=1.0, after=after))) as w:
+            sound += w.readframes(w.getnframes())
+    for i in range(0, len(sound), 3200):
+        _, done = ears.feed(sound[i:i + 3200])
+        t += 0.1
+        if done:
+            with wave.open(__import__("io").BytesIO(ears.wav())) as w:
+                said.append((round(t, 1), w.getnframes() / 16000))
+            ears.next()
+    assert len(said) == 2, said
+    assert 2.7 <= said[0][0] <= 3.1 and 1.9 <= said[0][1] <= 2.6, said  # sent 0.7 s after you stop, with its first sound
+    for _ in range(200):  # and quiet never ends it
+        assert ears.feed(b"\0" * 3200)[1] is False
+
+
+def test_it_doesnt_take_its_own_voice_for_yours(monkeypatch):
+    from prism.computer import speak
+    monkeypatch.setattr(speak, "_speak", lambda t: None)
+    speak.say("Done. The house is drawn with a red roof.", force=True)
+    assert speak.own_words("the house is drawn with a red roof")
+    assert not speak.own_words("make the door blue and add a tree")
+    assert not speak.own_words("yes") and not speak.own_words("")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows only (elsewhere its drawings window isn't see-through)")

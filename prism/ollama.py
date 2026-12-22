@@ -212,7 +212,7 @@ async def load(name: str, num_ctx: int, keep_alive: str = "15m") -> None:
     """Load a model with the context size chats will use, without generating anything."""
     await ensure()
     async with await _client(900) as c:
-        r = await c.post("/api/generate", json={"model": name, "keep_alive": keep_alive, "options": {"num_ctx": num_ctx}})
+        r = await c.post("/api/generate", json={"model": name, "keep_alive": keep_alive, "options": _batched(name, {"num_ctx": num_ctx})})
         if r.status_code >= 400:
             try:
                 raise OllamaError(r.json().get("error") or r.text)
@@ -261,8 +261,28 @@ async def pull(name: str) -> AsyncIterator[dict]:
                 yield ev
 
 
+BATCH: dict[str, int] = {}  # models the Computer tab loaded with a bigger batch: everything asks for the same, or Ollama reloads
+
+
+def _batched(name: str, options: dict | None) -> dict:
+    return {**({"num_batch": BATCH[name]} if name in BATCH else {}), **(options or {})}
+
+
+def same_batch(body: bytes) -> bytes:
+    """A request as sent, asking for the batch size its model is loaded with (unless it names one)."""
+    try:
+        d = json.loads(body)
+        if d.get("model") not in BATCH:
+            return body
+        return json.dumps({**d, "options": _batched(d["model"], d.get("options"))}).encode()
+    except (ValueError, AttributeError, TypeError):
+        return body
+
+
 async def chat_stream(payload: dict) -> AsyncIterator[dict]:
     await ensure()
+    if payload.get("model") in BATCH:
+        payload = {**payload, "options": _batched(payload["model"], payload.get("options"))}
     async with httpx.AsyncClient(base_url=base(), timeout=httpx.Timeout(None, connect=10)) as c:
         async with c.stream("POST", "/api/chat", json={**payload, "stream": True}) as r:
             if r.status_code >= 400:
@@ -288,7 +308,7 @@ async def complete(model: str, messages: list[dict], options: dict | None = None
     """Non-streaming helper (titles, summaries)."""
     await ensure()
     async with httpx.AsyncClient(base_url=base(), timeout=httpx.Timeout(timeout, connect=10)) as c:
-        body = {"model": model, "messages": messages, "stream": False, "options": options or {}, "think": False}
+        body = {"model": model, "messages": messages, "stream": False, "options": _batched(model, options), "think": False}
         if fmt:
             body["format"] = fmt
         r = await c.post("/api/chat", json=body)

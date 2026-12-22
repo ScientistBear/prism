@@ -488,6 +488,8 @@ class Brain:
         self.takeovers = 0
         self.task_from_partial = False
         self._done_summary: str | None = None
+        self._adds: list[str] = []  # Prism: added while running, not shown to the model yet
+        self._closed = False  # Prism: over, nothing can be added
         self._last_dispatch_t: float | None = None
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
@@ -572,6 +574,28 @@ class Brain:
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def add_request(self, text: str) -> bool:
+        """Prism: the user said something more while this runs. It joins the task
+        from the next turn on, without stopping anything. False: too late, the
+        run is over."""
+        if self._closed or not getattr(self, "task", None):
+            return False
+        self.task += f"\nThen the user said: {text}"
+        self._adds.append(text)
+        return True
+
+    def _more(self) -> bool:
+        """Prism: about to finish. True when something was added that the model
+        hasn't seen, so it goes on; otherwise nothing can be added any more."""
+        if not self._adds:
+            self._closed = True
+            return False
+        if self._done_summary is not None:  # what came before is finished: this is the task now
+            before = self.task.split("\n(Finished just before")[0].removesuffix("".join(f"\nThen the user said: {t}" for t in self._adds))
+            self.task = " / ".join(self._adds) + f"\n(Finished just before, in what is on the screen now; do not do it again: {before})"
+        self._done_summary = None
+        return True
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -1763,6 +1787,12 @@ class Brain:
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
+        if self._adds:  # Prism
+            self.feedback.append(
+                "While you worked the user added: " + " / ".join(self._adds) + ". Do that now. What came before it is "
+                "done unless the screenshot shows otherwise: do not do it again."
+            )
+            self._adds = []
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -2440,6 +2470,8 @@ class Brain:
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     turn -= 1  # that planner turn was abandoned before it acted
+                    if self._more():
+                        continue
                     break
                 self._hold.set()
                 self._hold = None
@@ -2513,6 +2545,8 @@ class Brain:
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
+                if self._more():
+                    continue
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
@@ -2568,11 +2602,14 @@ class Brain:
                     )
                     break
                 result.status, result.summary = "done", summary
+                if self._more():
+                    continue
                 break
             # Let the screen react before the next observation.
             await self._settle()
             if self._after_repeat(changes0, result):
                 break
+        self._closed = True
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

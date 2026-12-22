@@ -14,12 +14,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from .. import system
-from . import Screen, ScreenError, bar_url, draw_pointer
+from .. import config, system
+from . import PAINT, Screen, ScreenError, bar_url, draw_pointer
 
 PAGE = Path(__file__).with_name("practice.html")
 APPS = {"notes": "notes", "notepad": "notes", "text editor": "notes", "files": "files", "file manager": "files",
-        "explorer": "files", "calculator": "calc", "calc": "calc", "mail": "mail", "email": "mail", "e-mail": "mail"}
+        "explorer": "files", "calculator": "calc", "calc": "calc", "paint": "paint", **dict.fromkeys(PAINT, "paint"), "mail": "mail", "email": "mail", "e-mail": "mail"}
 
 CDP_KEYS = {  # name -> (key, code, windowsVirtualKeyCode, text)
     "enter": ("Enter", "Enter", 13, "\r"), "tab": ("Tab", "Tab", 9, ""), "esc": ("Escape", "Escape", 27, ""),
@@ -85,10 +85,16 @@ class PracticeScreen(Screen):
             await cdp.send("Page.navigate", {"url": PAGE.as_uri()})
             await cdp.wait_for("Page.loadEventFired", 15)
             self.cdp = cdp
+            await self._paint()
             await self.show_bar()
             self.pointer = (w / 2, h / 2)
             self.touch()
             return await self.status()
+
+    async def _paint(self):
+        """The Paint window holds Prism's own paint page."""
+        page = (config.WEB / "paint.html").read_text(encoding="utf-8")
+        await self.eval(f"document.getElementById('paintpage').srcdoc = {json.dumps(page)}")
 
     async def show_bar(self):
         """Put the Computer bar (its status, notes and drawings) over the pretend desktop, as on a real one.
@@ -133,6 +139,7 @@ class PracticeScreen(Screen):
     async def reset(self):
         await self._need().send("Page.reload", {})
         await asyncio.sleep(0.6)
+        await self._paint()
         await self.show_bar()
 
     async def frame(self, fresh: float = 0.0) -> bytes:
@@ -198,6 +205,6 @@ class PracticeScreen(Screen):
     async def open(self, target: str) -> str:
         app = APPS.get(target.strip().lower())
         if not app:
-            raise ScreenError(f"The practice screen only has Notes, Files, Calculator and Mail (not '{target}').")
+            raise ScreenError(f"The practice screen only has Notes, Files, Calculator, Mail and Paint (not '{target}').")
         await self.eval(f"open({app!r})")
         return f"started {target}"

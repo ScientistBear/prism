@@ -92,7 +92,7 @@ POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # mouse` ... `release mouse` path), and at most this many `move` points while
 # the button is held. Past either, the rest of the turn is skipped (a release
 # that lets go of a held button still runs) and the model goes on next turn.
-MAX_STROKES_PER_TURN = 6
+MAX_STROKES_PER_TURN = 40  # Prism: was 6; a local model writes a whole drawing in one go
 MAX_STROKE_POINTS = 40
 # Rectangles of the screenshot: X Y W H.
 RECT_VERBS = {"inspect", "highlight", "copy"}
@@ -436,9 +436,15 @@ def parse_line(
                 return bad(error)
         return Command(verb, {"text": text}, raw, index)
 
+    if verb == "wait" and verb_word[0].isupper() and not re.match(r"\d", rest):
+        return None  # Prism: "Wait, the sun should..." is a thought, and mustn't stop the lines after it
     # Prism: click "Send button" X Y. A model that names what it aims at first
     # points at it far more exactly, and the gate learns what the click is on.
     named = re.match(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[\s,]*(.*)$""", rest, re.S) if verb in {"click", "double"} else None
+    if verb in {"click", "double"} and not named and not verb_word[0].isupper():  # ... or forgets the quotes
+        bare = re.match(r"([A-Za-z][^\d\"']*?)[\s,]+(\d+[\s,]+\d+.*)$", rest)
+        if bare and bare.group(1).lower() not in {"left", "right", "middle"}:
+            named = re.match(r'("[^"]*")\s*(.*)$', f'"{bare.group(1)}" {bare.group(2)}', re.S)
     target = {}
     if named:
         name = " ".join(_unquote(named.group(1)).split())[:MAX_LABEL_CHARS]

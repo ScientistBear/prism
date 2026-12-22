@@ -40,15 +40,35 @@ const isRemote = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname
 // Talking to it: the microphone until you stop talking, as a 16 kHz WAV for /api/voice/transcribe.
 // (A ScriptProcessor rather than MediaRecorder: the same plain PCM in every browser, and its level tells
 // when you've stopped.)
-function recordSpeech({ onLevel }) {
+async function wavOf(chunks, rate) {
+  // to 16 kHz mono 16-bit (the browser's own resampler: dropping samples would garble it)
+  const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
+  let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const m = Math.ceil(n * 16000 / rate), off = new OfflineAudioContext(1, m, 16000);
+  const ab = off.createBuffer(1, n, rate); ab.copyToChannel(all, 0);
+  const bs = off.createBufferSource(); bs.buffer = ab; bs.connect(off.destination); bs.start();
+  const low = (await off.startRendering()).getChannelData(0), pcm = new Int16Array(low.length);
+  for (let i = 0; i < low.length; i++) pcm[i] = Math.max(-1, Math.min(1, low[i])) * 32767;
+  const buf = new ArrayBuffer(44 + pcm.length * 2), dv = new DataView(buf);
+  const str = (p, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(p + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); dv.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true); dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  str(36, 'data'); dv.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// onPhrase: it keeps listening, handing over one thing you said after another, until you stop it.
+function recordSpeech({ onLevel, onPhrase }) {
   let stop, cancelled = false;
   const done = (async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
     const src = ctx.createMediaStreamSource(stream);
     const proc = ctx.createScriptProcessor(2048, 1, 1);
-    const chunks = [];
-    let floor = 0, spoke = false, lastVoice = 0, t = 0;
+    const chunks = [], began = performance.now();
+    let floor = 0, spoke = false, lastVoice = 0, t = 0, voiced = 0;
+    const next = () => { chunks.length = 0; spoke = false; lastVoice = t; voiced = 0; };
     const rate = ctx.sampleRate;
     await new Promise((resolve) => {
       stop = resolve;
@@ -60,38 +80,30 @@ function recordSpeech({ onLevel }) {
         const v = Math.sqrt(sum / d.length);
         t += d.length / rate;
         if (t < 0.35) floor = Math.min(Math.max(floor, v), 0.015);  // the room's own noise (capped: you may already be talking)
-        if (v > Math.max(0.012, floor * 2.5)) { spoke = true; lastVoice = t; }
+        if (v > Math.max(0.012, floor * 2.5)) { spoke = true; lastVoice = t; voiced += d.length / rate; } else if (onPhrase) floor += (Math.min(v, 0.03) - floor) * 0.05;
         onLevel?.(Math.min(1, v * 4));
-        if ((spoke && t - lastVoice > 1.1) || (!spoke && t > 7) || t > 30) resolve();
+        if (onPhrase) {
+          if (!spoke) while (chunks.length > rate / 2 / d.length) chunks.shift();  // the start of a word is quiet
+          else if (t - lastVoice > 0.65 || chunks.length * d.length > rate * 30) {
+            if (voiced >= 0.25) onPhrase(wavOf([...chunks], rate));  // (less is a knock or a key press)
+            next();
+          }
+          if (performance.now() - began > 1800000) resolve();
+        } else if ((spoke && t - lastVoice > 0.9) || (!spoke && t > 7) || t > 30) resolve();
       };
       src.connect(proc); proc.connect(ctx.destination);
     });
     proc.disconnect(); src.disconnect(); stream.getTracks().forEach((tr) => tr.stop()); ctx.close();
-    if (cancelled || !spoke) return null;
-    // to 16 kHz mono 16-bit (the browser's own resampler: dropping samples would garble it)
-    const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
-    let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
-    const m = Math.ceil(n * 16000 / rate), off = new OfflineAudioContext(1, m, 16000);
-    const ab = off.createBuffer(1, n, rate); ab.copyToChannel(all, 0);
-    const bs = off.createBufferSource(); bs.buffer = ab; bs.connect(off.destination); bs.start();
-    const low = (await off.startRendering()).getChannelData(0), pcm = new Int16Array(low.length);
-    for (let i = 0; i < low.length; i++) pcm[i] = Math.max(-1, Math.min(1, low[i])) * 32767;
-    const buf = new ArrayBuffer(44 + pcm.length * 2), dv = new DataView(buf);
-    const str = (p, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(p + i, s.charCodeAt(i)); };
-    str(0, 'RIFF'); dv.setUint32(4, 36 + pcm.length * 2, true); str(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
-    dv.setUint16(22, 1, true); dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
-    str(36, 'data'); dv.setUint32(40, pcm.length * 2, true);
-    new Int16Array(buf, 44).set(pcm);
-    return new Blob([buf], { type: 'audio/wav' });
+    return cancelled || !spoke ? null : wavOf(chunks, rate);
   })();
   return { done, stop: () => stop?.(), cancel: () => { cancelled = true; stop?.(); } };
 }
 
 // The mic button: set it up the first time, then talk; what you said is sent like a typed message.
-function MicButton({ onText, voice, refreshVoice, disabled }) {
+function MicButton({ onText, voice, refreshVoice, disabled, keep, kind, working }) {
   const [state, setState] = useState('idle');  // idle | listening | hearing | setup
   const [level, setLevel] = useState(0);
-  const rec = useRef(null);
+  const rec = useRef(null), heardAt = useRef(0);
   const can = !!navigator.mediaDevices?.getUserMedia && window.isSecureContext;
   const start = async () => {
     if (!voice?.ready) {
@@ -109,28 +121,48 @@ function MicButton({ onText, voice, refreshVoice, disabled }) {
     }
     api.post('/api/voice/quiet', {}, { quiet: true }).catch(() => {});
     setState('listening');
-    const r = recordSpeech({ onLevel: setLevel });
+    heardAt.current = Date.now();
+    const r = recordSpeech({ onLevel: setLevel, onPhrase: keep ? (wav) => { heardAt.current = Date.now(); hear(wav, true); } : null });
     rec.current = r;
     let wav;
     try { wav = await r.done; } catch (e) { toast(`The microphone didn't work: ${e.message || e.name}`, 'error'); setState('idle'); return; }
     rec.current = null;
     if (!wav) { setState('idle'); return; }
     setState('hearing');
+    await hear(wav);
+    setState('idle');
+  };
+  const hear = async (recording, more) => {
     try {
+      const wav = await recording;
       const res = await fetch('/api/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav });
       const d = await res.json();
       if (!res.ok) throw new Error(d.detail || res.status);
-      if (d.text) onText(d.text); else toast('Didn’t catch that', 'info');
+      if (/^(please )?(stop listening|mic off|turn off the mic(rophone)?)[.!]?$/i.test(d.text)) rec.current?.cancel();
+      else if (d.text) onText(d.text); else if (!more) toast('Didn’t catch that', 'info');
     } catch (e) { toast(`Couldn't hear that: ${e.message}`, 'error'); }
-    setState('idle');
   };
+  const live = useRef(false);
+  live.current = working;
+  useEffect(() => {  // while it listens the model keeps up with the screen, so it starts as soon as you've said it
+    if (state !== 'listening') return;
+    const tick = () => {
+      if (live.current) heardAt.current = Date.now();
+      if (keep && Date.now() - heardAt.current > 90000) return rec.current?.cancel();  // you're done, it seems
+      api.post('/api/computer/attend', { kind }, { quiet: true }).catch(() => {});
+    };
+    tick();
+    const id = setInterval(tick, 20000);
+    return () => clearInterval(id);
+  }, [state, kind, keep]);
+  useEffect(() => () => rec.current?.cancel(), []);
   const busy = state === 'hearing' || state === 'setup' || voice?.installing;
   const title = !can ? 'The microphone needs this page on localhost or https'
     : !voice?.ready ? (voice?.installing ? `${voice.stage || 'Setting up'} ${Math.round((voice.progress || 0) * 100)}%` : 'Talk to it (sets up speech recognition first)')
-      : state === 'listening' ? 'Listening… it sends when you stop (click to send now)' : 'Talk to it';
+      : state === 'listening' ? (keep ? 'Listening: just talk, also while it works (click when you’re done)' : 'Listening… it sends when you stop (click to send now)') : 'Talk to it';
   return html`<button class=${cls('mic-btn', state === 'listening' && 'on', busy && 'busy')} title=${title} disabled=${!can || disabled || busy}
     style=${state === 'listening' ? `--lvl:${level}` : ''}
-    onClick=${() => (state === 'listening' ? rec.current?.stop() : start())}>
+    onClick=${() => (state === 'listening' ? (keep ? rec.current?.cancel() : rec.current?.stop()) : start())}>
     ${busy ? html`<${Spinner} size=${16} />` : html`<${Icon} name="mic" size=${18} stroke=${2} />`}</button>`;
 }
 
@@ -138,7 +170,7 @@ function MicButton({ onText, voice, refreshVoice, disabled }) {
 function reduce(items, ev) {
   const last = items[items.length - 1];
   switch (ev.type) {
-    case 'task': return [...items, { k: 'task', text: ev.text, kind: ev.kind, id: ev.id }];
+    case 'task': return ev.said ? items : [...items, { k: 'task', text: ev.text, kind: ev.kind, id: ev.id }];
     case 'say': return [...items, { k: 'say', text: ev.text }];
     case 'step':
       if (ev.phase === 'thinking') return [...items, { k: 'step', n: ev.n, text: '', actions: [], busy: true }];
@@ -307,7 +339,7 @@ function Connect({ kind, screen, available, onConnect, connecting, shortcut }) {
     return html`<div class="cu-connect">
       <div class="cu-hero"><${Orb} k=${1.7} /></div>
       <h3>Practice screen</h3>
-      <p>A pretend desktop with Notes, Files, a Calculator and Mail. The AI uses it exactly as it would your real screen, so you can see
+      <p>A pretend desktop with Notes, Files, a Calculator, Mail and Paint. The AI uses it exactly as it would your real screen, so you can see
         how a model copes, and what it draws to show you things, without anything touching your own computer.</p>
       <${Button} icon="play" onClick=${onConnect} loading=${connecting}>Open the practice screen</${Button}>
     </div>`;
@@ -365,6 +397,9 @@ function SettingsPop({ settings, models }) {
       <${Field} label="Voice" hint="It says what it's doing, asks out loud and says when it's done (your computer's own voice)">
         <${Segmented} size="sm" value=${settings?.computer_voice && settings.computer_voice !== 'off' ? 'system' : 'off'}
           options=${[{ value: 'off', label: 'Off' }, { value: 'system', label: 'On' }]} onChange=${(v) => save({ computer_voice: v })} /></${Field}>
+      <${Field} label="Microphone" hint="Keep listening: one request after another, also while it works, until you turn it off">
+        <${Segmented} size="sm" value=${settings?.computer_talk === 'once' ? 'once' : 'keep'}
+          options=${[{ value: 'keep', label: 'Keeps listening' }, { value: 'once', label: 'One at a time' }]} onChange=${(v) => save({ computer_talk: v })} /></${Field}>
       <${Field} label="Ctrl+Space" hint="In the bar on your screen; with listening it hears you at once (press again when you're done)">
         <${Segmented} size="sm" value=${settings?.computer_listen === false ? 'type' : 'listen'}
           options=${[{ value: 'listen', label: 'Listens' }, { value: 'type', label: 'Opens the box' }]} onChange=${(v) => save({ computer_listen: v === 'listen' })} /></${Field}>
@@ -472,6 +507,8 @@ export function ComputerView({ active }) {
     await api.post('/api/computer/task', { text: t, kind });
     setTimeout(refresh, 800);
   };
+  const sendRef = useRef(send);
+  sendRef.current = send;  // an open microphone outlives many renders
   const control = (a) => api.post(`/api/computer/${a}`);
   const clear = async () => { await api.post('/api/computer/clear'); reset(); };
 
@@ -553,7 +590,8 @@ export function ComputerView({ active }) {
           <textarea ref=${ta} rows="1" value=${text} placeholder=${working ? 'Tell it something while it works…' : 'What should it do?'}
             onInput=${(e) => setText(e.target.value)}
             onKeyDown=${(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !TOUCH.matches) { e.preventDefault(); send(); } }} />
-          <${MicButton} voice=${voice} refreshVoice=${refreshVoice} onText=${(t) => send(t)} />
+          <${MicButton} voice=${voice} refreshVoice=${refreshVoice} onText=${(t) => sendRef.current(t)}
+            keep=${settings?.computer_talk !== 'once'} kind=${kind} working=${working} />
           <button class=${cls('send-btn', text.trim() && 'ready')} onClick=${() => send()} title="Send" disabled=${!text.trim()}>
             <${Icon} name="send" size=${18} stroke=${2.2} /></button>
         </div>

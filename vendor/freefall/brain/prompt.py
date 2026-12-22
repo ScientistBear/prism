@@ -88,7 +88,7 @@ Language: the user speaks {name}. Read the task and what they say in {name}. Com
 # an example here and never drawn without the user's explicit confirmation.
 # The stroke limits are enforced in the brain (commands.MAX_STROKES_PER_TURN,
 # MAX_STROKE_POINTS); the prompt only tells the model about them.
-DRAW_IN_APP = f"""- You can draw. To draw in an app (a canvas, paint program, whiteboard or diagram), use the mouse: pick the app's pen, brush or shape tool if it has one, then drag X1 Y1 X2 Y2 for each straight stroke; for a curve or a freehand shape write hold mouse left, then move X Y along the path (one point per line, close enough together to follow the shape), then release mouse. A drawing may take more than 6 lines in one turn, but at most {MAX_STROKES_PER_TURN} strokes and {MAX_STROKE_POINTS} move points in one stroke: lines past that are skipped, so finish a bigger drawing next turn. Never reply that you cannot draw.
+DRAW_IN_APP = f"""- You can draw. Start drawing at once, without planning it in a note. To draw in an app (a canvas, paint program, whiteboard or diagram), use the mouse: pick the app's pen, brush or shape tool if it has one, then drag X1 Y1 X2 Y2 for each straight stroke; for a curve or a freehand shape write hold mouse left, then move X Y along the path (one point per line, close enough together to follow the shape), then release mouse. A drawing may take more than 6 lines in one turn, but at most {MAX_STROKES_PER_TURN} strokes and {MAX_STROKE_POINTS} move points in one stroke: lines past that are skipped, so finish a bigger drawing next turn. Picking a tool, a size or a colour moves nothing on the screen: do not stop after it, go on and draw in the same reply. If the app has rectangle, ellipse or line tools use them, not the pen: one drag from corner to corner is a whole rectangle or ellipse, one drag is a line. To colour a closed shape in, pick the fill tool and the colour, then click inside it. Pick the right colour before each part (a sun yellow, a tree brown and green), and different colours for different parts, not black. An app you can see is open already: do not open it again. Write done right after the last stroke. Never reply that you cannot draw.
 - Never draw a signature or initials, in a signature box or anywhere else: that signs for the user. Do it only after the user explicitly confirms they want you to sign for them; until then, ask with say "..." and stop."""
 
 
@@ -138,7 +138,10 @@ OPEN_COMMAND_LINE = (
 
 # Prism: a sum or a form in one turn. Cut at 6, local models lost their place.
 _FEW = "- Emit only the next few commands you are confident about (at most 6), then stop."
-_MANY = "- Emit every command you are confident about from this screenshot (at most 20), then stop."
+_MANY = (
+    "- Emit every command you are confident about from this screenshot (at most 20; a drawing may take 40), then stop. "
+    "If they finish the task and you need nothing from the next screenshot (a drawing, typed text), write done right after them."
+)
 # Prism: a click names its target before its coordinates.
 _NAMED_CLICKS = 'click "target" X Y [left|right|middle] [xN]   (e.g. click "7 key" X Y; click "Send button" X Y)\ndouble "target" X Y\n'
 _NAMED_RULE = (
@@ -406,5 +409,5 @@ def build_context(
         )
     if grid:
         lines.append(GRID_REMINDER)  # Prism
-    lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
+    lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only, the first one at once; done \"...\" if it is finished.")
     return "\n".join(lines)

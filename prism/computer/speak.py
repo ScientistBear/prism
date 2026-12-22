@@ -25,6 +25,7 @@ _ps: subprocess.Popen | None = None      # Windows: the PowerShell that speaks
 _espeak: subprocess.Popen | None = None  # Linux without speech-dispatcher: the line being spoken
 _linux_tool: str | None = None
 _last = ("", 0.0)
+spoken_at: list[tuple[float, str]] = []
 spoken: list[str] = []  # what it said (the tests read this)
 
 WORDS = {"×": " times ", "÷": " divided by ", "−": " minus ", "=": " equals ", "→": " to ", "&": " and ", "%": " percent",
@@ -70,8 +71,23 @@ def say(text: str, force: bool = False):
         return
     _last = (t, time.time())
     spoken.append(t)
+    spoken_at.append((time.time(), t))
+    del spoken_at[:-6]
     del spoken[:-50]
     threading.Thread(target=_speak, args=(t,), daemon=True).start()  # starting a program shouldn't hold up the loop
+
+
+def own_words(text: str) -> bool:
+    """Whether this is (part of) something it just said itself, picked up by an open microphone. Two words
+    or fewer count as yours: "yes" is an answer, whatever the question was."""
+    words = re.findall(r"[a-z0-9']+", text.lower())
+    if len(words) < 3:
+        return False
+    for at, said in spoken_at:
+        theirs = set(re.findall(r"[a-z0-9']+", said.lower()))
+        if time.time() - at < 5 + len(said) / 12 and sum(w in theirs for w in words) >= 0.8 * len(words):
+            return True
+    return False
 
 
 def quiet():

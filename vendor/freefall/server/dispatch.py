@@ -109,7 +109,20 @@ def _changed_around(frame, latest, box, pointers):
     return max(hi for _, hi in diff.getextrema()) > POINTED_AT_SHADE
 
 
-def stale(cmd, frame, latest, now):
+DRAWN = 2  # strokes in one reply that make it a drawing
+
+
+def _covered(frame, latest, x, y):
+    """While drawing: did something come up over this spot? The strokes, the tool that lit up and the one that
+    went out are the drawing's own doing, and small; a dialog covers most of what's around it."""
+    box = (max(0, x - 150), max(0, y - 100), min(frame.width, x + 150), min(frame.height, y + 100))
+    with Image.open(BytesIO(frame.jpeg)) as a, Image.open(BytesIO(latest.jpeg)) as b:
+        diff = ImageChops.difference(a.convert("L").crop(box), b.convert("L").crop(box))
+    hist = diff.histogram()
+    return sum(hist[POINTED_AT_SHADE:]) > 0.2 * sum(hist)
+
+
+def stale(cmd, frame, latest, now, strokes=0):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
@@ -126,6 +139,8 @@ def stale(cmd, frame, latest, now):
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
+    if strokes >= DRAWN:  # Prism: a drawing changes the screen it's drawn on
+        return cmd.verb != "drag" and _covered(frame, latest, x, y)
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
     pointers = [b for f in (frame, latest) if (b := _pointer_box(f)) and _overlap(b, box)]
@@ -319,7 +334,7 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if stale(cmd, frame, s.ring.newest(), s.clock.now(), getattr(s.planning, "_turn_strokes", 0)):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)

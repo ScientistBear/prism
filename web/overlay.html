@@ -194,18 +194,19 @@
 
   const S = { state: 'idle', task: '', mine: false, say: '', flash: null, flashUntil: 0, pauseReason: '', speed: 'balanced',
               open: false, pausedForTyping: false, asks: new Map(), marks: new Map(), halo: null, lastAt: null, holes: 0,
-              voice: false, listenKey: true, listening: false, hearing: false, level: 0 };
+              voice: false, listenKey: true, listening: false, hearing: false, level: 0, keep: true, talkedAt: 0 };
 
   // ------------------------------------------------ the pill and orb
   function pillText() {
-    if (S.listening) return { t: 'Listening…', cls: 'listen', btn: 'stop-listen', lvl: true };
     if (S.hearing) return { t: 'Got it…', cls: 'listen' };
-    if (S.flash && Date.now() < S.flashUntil) return S.flash;
+    if (S.flash && Date.now() >= S.flashUntil) S.flash = null;
+    if (S.listening && !(S.keep && (S.flash || (S.mine && S.state !== 'idle')))) return { t: 'Listening…', cls: 'listen', btn: 'stop-listen', lvl: true };
+    if (S.flash) return { ...S.flash, lvl: S.listening };
     if (!S.mine) return null;
     if (S.state === 'asking') return { t: 'Waiting for you', cls: 'warn', btn: 'stop' };
     if (S.state === 'paused') return { t: S.pausedForTyping ? 'Paused while you type' : 'Paused · you have the mouse', cls: '', btn: 'play' };
     if (S.state === 'starting') return { t: 'Starting…', btn: 'stop' };
-    if (S.state === 'running') return { t: S.say || S.task || 'Working…', btn: 'stop' };
+    if (S.state === 'running') return { t: S.say || S.task || 'Working…', btn: 'stop', lvl: S.listening };  // (the level: the microphone is on)
     return null;
   }
   function render() {
@@ -241,7 +242,7 @@
     for (const b of $('speed').children) b.classList.toggle('on', (b.dataset.v === S.speed) || (S.speed === 'normal' && b.dataset.v === 'balanced')
                                                                 || (S.speed === 'slow' && b.dataset.v === 'deliberate'));
     $('ta').placeholder = busy ? 'Tell it something while it works…' : 'Ask Prism to do something…';
-    $('hint').textContent = S.listening ? 'Talk now · it sends when you stop · Esc to cancel'
+    $('hint').textContent = S.listening ? (S.keep ? 'Just talk, also while it works · Ctrl+Space when you’re done' : 'Talk now · it sends when you stop · Esc to cancel')
       : S.voice ? 'Ctrl+Space or the mic to talk · Enter to send · Esc to close' : 'Enter to send · Esc to close · move your mouse to take over';
     const mic = $('mic');
     mic.disabled = !S.voice || S.hearing;
@@ -295,7 +296,7 @@
   function openPanel() {
     if (!SHELL) return;
     S.open = true; render();
-    api('/api/computer/warm').catch(() => {});  // the model loads while you type
+    api('/api/computer/attend', { kind: KIND }).catch(() => {});  // the model loads and looks while you type
     checkVoice();
     toShell({ type: 'keyboard', on: true });
     setTimeout(() => $('ta').focus(), 30);
@@ -315,14 +316,25 @@
   // ---- talking to it: the shell records (and finds where you stop), Prism turns it into text
   function startListening() {
     if (!SHELL || !S.voice || S.listening || S.hearing) return;
-    S.listening = true; S.level = 0;
-    if (S.mine && (S.state === 'running' || S.state === 'starting')) {  // it waits while you talk
+    S.listening = true; S.level = 0; S.talkedAt = Date.now();
+    if (!S.keep && S.mine && (S.state === 'running' || S.state === 'starting')) {  // it waits while you talk
       S.pausedForTyping = true;
       api('/api/computer/pause', { reason: 'Paused while you talk.' }).catch(() => {});
     }
     api('/api/voice/quiet').catch(() => {});
-    toShell({ type: 'listen', on: true });
+    toShell({ type: 'listen', on: true, keep: S.keep });
+    attend();
     render();
+  }
+  // while it listens the model keeps up with the screen, so it starts as soon as you've said it
+  let attending = 0;
+  function attend() {
+    clearTimeout(attending);
+    if (!S.listening) return;
+    if (S.state !== 'idle') S.talkedAt = Date.now();
+    if (S.keep && Date.now() - S.talkedAt > 90000) return stopListening(true);  // you're done, it seems
+    api('/api/computer/attend', { kind: KIND }).catch(() => {});
+    attending = setTimeout(attend, 20000);
   }
   function stopListening(cancel) {
     if (!S.listening) return;
@@ -334,16 +346,19 @@
     const l = document.getElementById('lvl');
     if (l) [...l.children].forEach((b, i) => { b.style.height = `${4 + Math.min(10, v * 40 * (1 + ((i * 7) % 3) / 3))}px`; });
   };
-  window.prismListening = (state) => { S.listening = state === 'listening'; S.hearing = state === 'hearing'; render(); };
-  window.prismHeard = (text, error) => {
-    S.listening = false; S.hearing = false;
+  window.prismListening = (state) => { S.listening = state === 'listening' || state === 'both'; S.hearing = state === 'hearing' || state === 'both'; S.talkedAt = Date.now(); render(); };
+  window.prismHeard = (text, error, more) => {  // more: it's still listening
+    if (!more) S.listening = false;
+    S.hearing = false;
     text = (text || '').trim();
-    if (text) {
-      closePanel(true);
+    if (/^(please )?(stop listening|mic off|turn off the mic(rophone)?)[.!]?$/i.test(text)) {
+      if (more) stopListening(true);
+    } else if (text) {
+      if (!more) closePanel(true);
       S.say = ''; if (!(S.mine && S.state !== 'idle')) S.task = text;
       flash('You: ' + text, '', 2500);
       api('/api/computer/task', { text, kind: KIND }).catch(() => flash('Couldn’t reach Prism', 'bad'));
-    } else {
+    } else if (error || !more) {
       if (S.pausedForTyping && !S.open) resume();
       flash(error || 'Didn’t catch that', error ? 'bad' : 'warn', 2500);
     }
@@ -352,7 +367,7 @@
   async function checkVoice() {
     try {
       const [v, st] = await Promise.all([api('/api/voice', undefined), api('/api/settings', undefined)]);
-      S.voice = !!v.ready; S.listenKey = st.computer_listen !== false;
+      S.voice = !!v.ready; S.listenKey = st.computer_listen !== false; S.keep = st.computer_talk !== 'once';
     } catch { S.voice = false; }
     render();
   }
@@ -386,6 +401,7 @@
   window.prismToggle = () => {
     if (S.listening) return stopListening();
     if (S.open) return closePanel(false);
+    if (S.voice && S.listenKey && S.keep) { checkVoice(); return startListening(); }  // the keyboard stays with what you're doing
     openPanel();
     if (S.voice && S.listenKey) startListening();
   };
