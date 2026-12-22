@@ -213,6 +213,7 @@ class Helper(dbus.service.Object):
             self._load_kwin_script()
         except Exception as e:  # noqa: BLE001
             log("connect failed:", e)
+            self._stop_pipeline()
             self.state, self.error = "error", str(e)
             self._close_session()
 
@@ -326,7 +327,7 @@ class Helper(dbus.service.Object):
                 pass
             f = Path(tempfile.gettempdir()) / f"{name}.js"
             f.write_text(source, encoding="utf-8")
-            sid = int(sc.loadScript(str(f), name))
+            sid = int(sc.loadScript(str(f), name, signature="ss"))  # KWin has two loadScripts; dbus-python may guess the other
             if sid < 0:
                 return False
             for path in (f"/Scripting/Script{sid}", f"/{sid}"):
@@ -336,7 +337,7 @@ class Helper(dbus.service.Object):
                 except dbus.DBusException:
                     continue
             return False
-        except dbus.DBusException as e:
+        except Exception as e:  # noqa: BLE001 - the screen works without it, so never let it end the session
             log("kwin script:", e)
             return False
 

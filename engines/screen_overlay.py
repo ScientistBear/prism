@@ -309,7 +309,7 @@ class Bar(dbus.service.Object):
                 pass
             f = Path(tempfile.gettempdir()) / "prism-bar.js"
             f.write_text(KWIN_SCRIPT % keys.replace('"', ""), encoding="utf-8")
-            sid = int(sc.loadScript(str(f), "prism-bar"))
+            sid = int(sc.loadScript(str(f), "prism-bar", signature="ss"))  # KWin has two loadScripts; dbus-python may guess the other
             for path in (f"/Scripting/Script{sid}", f"/{sid}"):
                 try:
                     dbus.Interface(self.bus.get_object("org.kde.KWin", path), "org.kde.kwin.Script").run()
@@ -317,7 +317,7 @@ class Bar(dbus.service.Object):
                     return True
                 except dbus.DBusException:
                     continue
-        except dbus.DBusException as e:
+        except Exception as e:  # noqa: BLE001 - the bar works without its shortcut
             log("no KWin shortcut:", e)
         return False
 
