@@ -91,7 +91,7 @@ def on_event(ev: dict):
     elif t == "ask":
         q = str(ev.get("text") or "")
         say(f"Okay to {q[0].lower() + q[1:]}?" if ev.get("kind") == "confirm" and q else q)
-    elif t == "end":
+    elif t == "end" and not ev.get("instant"):  # you saw it happen
         o, summary = ev.get("outcome"), str(ev.get("summary") or "")
         say({"done": f"Done. {summary}", "stopped": "Stopped.", "limit": "I stopped at the step limit."}.get(
             o, f"I couldn't finish. {summary}"))
