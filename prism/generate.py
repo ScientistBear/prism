@@ -27,6 +27,7 @@ AUDIO_EXT = {".wav", ".mp3", ".flac", ".opus"}
 VIDEO_EXT = {".mp4", ".webm", ".mov", ".mkv", ".gif"}
 MAX_SECONDS = 60.0  # longest clip Prism will ask a video model for
 MAX_AUDIO_SECONDS = 300.0  # and a sound or music model
+UPSCALE_MAX, UPSCALE_TILE = 8192 * 8192, 2048 * 2048  # pixels in the result: the most, and where tiles start
 MAX_ENDLESS_CLIPS = 720  # endless video: a safety stop (an hour of 5 s clips)
 
 
@@ -214,6 +215,8 @@ class Generator:
         params = W.find_params(flat, oi)
 
         v = self._values(job, entry, flat, params, values)
+        if "scale" in params and images:
+            v |= _upscale(images[0], values.get("scale"), "tiling" in params)
         # input images
         if images and "image" in params:
             names = []
@@ -357,10 +360,12 @@ class Generator:
             if values.get("fps"):
                 v["fps"] = float(values["fps"])
         if values.get("seconds"):  # what you ask for, within a hard cap (entry["max_seconds"] is only the model's recommended length)
-            cap = MAX_AUDIO_SECONDS if entry.get("kind") == "audio" else MAX_SECONDS
+            cap = max(MAX_AUDIO_SECONDS, entry.get("max_seconds") or 0) if entry.get("kind") == "audio" else MAX_SECONDS
             values = {**values, "seconds": max(0.5, min(float(values["seconds"]), cap))}
         if values.get("seconds") and "duration" in params and "length" not in params:
             v["duration"] = float(values["seconds"])  # a template that takes seconds directly (Stable Audio)
+        if "lyrics" in params:  # none means instrumental, never the lyrics of the template's own example
+            v["lyrics"] = str(values.get("lyrics") or "").strip()
         if values.get("category") and "category" in params:
             v["category"] = str(values["category"])
         if values.get("reprompt") is not None and "reprompt" in params:
@@ -622,6 +627,17 @@ def _with_negative(default, text: str) -> str:
     except (TypeError, ValueError):
         pass
     return text
+
+
+def _upscale(picture: Path, scale, can_tile: bool) -> dict:
+    """How many times bigger (1, 2 or 4), less when the result would pass 67 megapixels, and in tiles once it's
+    too big to do in one go on a 16 GB card."""
+    from PIL import Image
+    with Image.open(picture) as im:
+        w, h = im.size
+    want = float(scale) if str(scale or "") in ("1", "2", "4", "1.0", "2.0", "4.0") else 4.0
+    s = next((x for x in (4.0, 2.0) if x <= want and w * h * x * x <= UPSCALE_MAX), 1.0)
+    return {"scale": s, **({"tiling": w * h * s * s > UPSCALE_TILE} if can_tile else {})}
 
 
 def _audio_seconds(p: Path) -> float | None:

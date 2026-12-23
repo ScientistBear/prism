@@ -160,6 +160,8 @@ SOUND_KINDS = {"sfx": "SFX", "effect": "SFX", "sound effect": "SFX", "one-shot":
 
 async def generate_sound(args: dict, ctx: Ctx) -> ToolResult:
     kind = SOUND_KINDS.get(str(args.get("kind") or "sfx").lower().strip(), "SFX")
+    if args.get("lyrics"):
+        kind = "Music"
     entries = _ready({"sound"})
     if kind == "Music":  # a song model if there is one, else Stable Audio's music mode
         entries = _ready({"music"}) + entries
@@ -168,9 +170,9 @@ async def generate_sound(args: dict, ctx: Ctx) -> ToolResult:
     sfx_model = lambda e: any(w in (e["family"] + e["title"]).lower() for w in ("sfx", "soundeffect"))
     entries.sort(key=lambda e: sfx_model(e) != (kind in ("SFX", "One-shot")))  # stable: keeps the ranking otherwise
     entry = _pick(entries, args.get("model"), None)
-    seconds = args.get("seconds") or {"SFX": 6, "One-shot": 2, "Instrument": 12, "Music": 30}[kind]
+    seconds = args.get("seconds") or (150 if args.get("lyrics") else 0) or {"SFX": 6, "One-shot": 2, "Instrument": 12, "Music": 30}[kind]
     values = {"prompt": args.get("prompt", ""), "negative_prompt": args.get("negative_prompt"), "seconds": seconds,
-              "category": kind, "seed": args.get("seed")}
+              "category": kind, "lyrics": args.get("lyrics"), "seed": args.get("seed")}
     return await _run(ctx, entry, values, count=max(1, min(int(args.get("count") or 1), 4)))
 
 
@@ -293,6 +295,7 @@ def tools() -> list[Tool]:
             parameters=obj({
                 "prompt": {"type": "string", "description": "What it should sound like."},
                 "kind": {"type": "string", "enum": ["sfx", "one-shot", "instrument", "music"], "description": "Default sfx."},
+                "lyrics": {"type": "string", "description": "Words to sing, for music with a song model: lines under [Verse], [Chorus] and so on. Leave out for instrumental."},
                 "seconds": {"type": "number", "description": "Length in seconds (default: 6 for an effect, 2 for a one-shot, 30 for music; up to 300)."},
                 "count": {"type": "integer", "description": "How many variations to make (1-4)."},
                 "negative_prompt": {"type": "string"},

@@ -453,8 +453,9 @@ class Converter:
                     sg_inputs=self.sg_inputs, bypassed_images=self.bypassed_images, warnings=self.warnings)
 
 
-def resolve_switches(prompt: dict, object_info: dict) -> dict:
+def resolve_switches(prompt: dict, object_info: dict, keep_ids: set | frozenset = frozenset()) -> dict:
     """Wire past if/else switches whose condition is fixed, then drop what no output needs.
+    `keep_ids`: switches and yes/no boxes Prism offers as settings (Turbo), which can still change.
 
     For a template entry that pins a switch (TRELLIS.2 vs Pixal3D): the other branch's loaders would
     still be checked by ComfyUI, so its model files would have to be downloaded for nothing.
@@ -474,9 +475,12 @@ def resolve_switches(prompt: dict, object_info: dict) -> dict:
     while changed:
         changed = False
         for fid, n in list(prompt.items()):
-            if n["class_type"] != "ComfySwitchNode":
+            if n["class_type"] != "ComfySwitchNode" or fid in keep_ids:
                 continue
-            cond = fixed(n["inputs"].get("switch"))
+            by = n["inputs"].get("switch")
+            if isinstance(by, list) and by and by[0] in keep_ids:
+                continue
+            cond = fixed(by)
             if cond is None:
                 continue
             chosen = n["inputs"].get("on_true" if cond else "on_false")
@@ -508,6 +512,11 @@ def _substitute_frontend_nodes(prompt: dict) -> None:
     SaveGLB saves the same model file without one.
     """
     used = {v[0] for n in prompt.values() for v in n["inputs"].values() if _is_link(v, prompt)}
+    if not any(n["class_type"].startswith("Save") for n in prompt.values()):  # only shown, never saved (BiRefNet)
+        for n in prompt.values():
+            if n["class_type"] == "PreviewImage" and "images" in n["inputs"]:
+                n["class_type"] = "SaveImage"
+                n["inputs"] = {"images": n["inputs"]["images"], "filename_prefix": "ComfyUI"}
     for fid, n in prompt.items():
         if n["class_type"] == "Save3DAdvanced" and fid not in used:
             ins = n["inputs"]
@@ -767,6 +776,31 @@ def find_params(flat: Flat, object_info: dict) -> dict[str, ParamInfo]:
             if src and fid not in boxes:
                 params["prompt"] = ParamInfo(targets=[(b, boxes[b]) for b in src], default=prompt[src[0]]["inputs"][boxes[src[0]]])
                 break
+    # Song models take a description and lyrics (ACE Music, ACE-Step, YuE2), often typed into boxes of their own
+    def typed(fid, name):
+        v = prompt[fid]["inputs"].get(name)
+        if not _is_link(v, prompt):
+            return fid, name
+        box = prompt[v[0]]
+        return (v[0], "value") if box["class_type"].startswith("Primitive") and not isinstance(box["inputs"].get("value"), list) else None
+
+    song = False
+    for fid, n in prompt.items():
+        specs = {nm: s for nm, s, _ in _input_specs(object_info.get(n["class_type"], {}))}
+        about = next((nm for nm in ("caption", "tags") if nm in specs), None)
+        if not about or "lyrics" not in specs:
+            continue
+        song = True
+        for key, nm in (("prompt", about), ("lyrics", "lyrics"), ("duration", "duration")):
+            at = typed(fid, nm) if nm in n["inputs"] else None
+            if at:
+                add(key, *at)
+    if song:  # the empty track has a length of its own in some (ACE-Step), which has to match
+        for fid, n in prompt.items():
+            if "Empty" in n["class_type"] and "Audio" in n["class_type"] and "seconds" in n["inputs"]:
+                at = typed(fid, "seconds")
+                if at:
+                    add("duration", *at)
     if "reprompt" not in params:
         for fid, n in prompt.items():
             if (n["class_type"] == "ComfySwitchNode" and isinstance(n["inputs"].get("switch"), bool)
@@ -795,6 +829,12 @@ def find_params(flat: Flat, object_info: dict) -> dict[str, ParamInfo]:
         for nm in ("fps", "frame_rate"):
             if nm in specs and specs[nm][0] in ("FLOAT", "INT"):
                 add("fps", fid, nm)
+        # upscalers: how many times bigger, and working in tiles so a big result fits in memory
+        if n["class_type"] == "PrimitiveFloat" and re.search(r"\(scale\)|upscale factor", str((n.get("_meta") or {}).get("title", "")), re.I):
+            add("scale", fid, "value")
+        if (n["class_type"] == "ComfySwitchNode" and isinstance(ins.get("switch"), bool)
+                and re.search(r"\btiling\b", str((n.get("_meta") or {}).get("title", "")), re.I)):
+            add("tiling", fid, "switch")
         if n["class_type"] in IMAGE_LOADERS:
             add("image", fid, "image")
         if n["class_type"] == "LoadVideo" and "file" in n["inputs"]:

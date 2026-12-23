@@ -19,7 +19,8 @@ from . import config, workflow as W
 
 log = logging.getLogger("prism.catalog")
 
-CATEGORIES = {"Image": "image", "Video": "video", "Image Tools": "image-tool", "Video Tools": "video-tool", "3D Model": "3d", "Audio": "audio"}
+CATEGORIES = {"Image": "image", "Video": "video", "Image Tools": "image-tool", "Video Tools": "video-tool"}
+CATEGORY_TYPES = {"audio": "audio", "3d": "3d"}  # their titles change between ComfyUI versions ("Audio", then "Music & SFX")
 
 # Templates holding two models behind a switch, offered as one entry per model. `set` gives primitive
 # values by node title. The Pixal3D/TRELLIS.2 template starts on Pixal3D.
@@ -51,12 +52,12 @@ WORKFLOWS = config.ROOT / "workflows"
 RECOMMENDED = [
     # Turbo first: nearly the same edits as Dev here in about 30 s instead of 2 minutes
     "image_fibo2_edit_turbo_pe", "image_fibo2_edit_dev_pe",
-    "audio_stable_audio_3_small_sfx", "audio_stable_audio_3_medium",
+    "audio_stable_audio_3_small_sfx", "audio_stable_audio_3_medium", "audio_ace_music_flash",
     "image_z_image_turbo_int8", "image_qwen_image_2_1_t2i", "image_krea2_turbo_t2i_int8",
     "image_flux2_klein_text_to_image", "image_flux2_klein_image_edit_4b_distilled",
     "image_moss_image_t2i", "video_minimax_h3_t2v", "video_minimax_h3_i2v", "3d_trellis2_image_to_model",
     "image_qwen_image_2_1_image_edit", "video_ltx2_5_t2v", "video_ltx2_5_i2v", "video_ltx2_3_t2v", "video_ltx2_3_i2v",
-    "video_fastvideo_fasth3_t2v", "video_fastvideo_fasth3_i2v", "utility_seedvr2_3b_int8_upscale_image",
+    "video_fastvideo_fasth3_t2v", "video_fastvideo_fasth3_i2v", "utility_kandinsky_imagesr_2_0_upscale_image", "utility_seedvr2_3b_int8_upscale_image",
     "utility_birefnet_remove_background",
 ]
 
@@ -205,7 +206,7 @@ class Catalog:
             except Exception:
                 log.warning("workflows/index.json could not be read")
             for cat in index:
-                kind = CATEGORIES.get(cat.get("title"))
+                kind = CATEGORIES.get(cat.get("title")) or CATEGORY_TYPES.get(cat.get("type"))
                 if not kind:
                     continue
                 for t in cat.get("templates", []):
@@ -288,6 +289,13 @@ class Catalog:
             flat, problems = None, [f"conversion failed: {e}"]
         if flat is not None and not problems:
             params = W.find_params(flat, oi)
+            # Steps that are switched off and that Prism has no setting for never run, but ComfyUI would still want
+            # their models (MiniMax H3's optional upscaler): leave them out.
+            offered = {fid for p in params.values() for fid, _ in p.targets}
+            slim = W.resolve_switches(flat.prompt, oi, keep_ids=offered)
+            if len(slim) < len(flat.prompt):
+                flat.prompt = slim
+                params = W.find_params(flat, oi)
             kind = W.output_kind(flat)
             if kind_hint in ("image-tool", "video-tool"):
                 kind = kind if kind in ("image", "video") else kind_hint.split("-")[0]
@@ -312,6 +320,8 @@ class Catalog:
             })
             if kind == "video" and "length" in params:
                 entry["max_seconds"] = max_seconds(entry.get("family", ""))
+            if kind == "audio" and "ace music" in entry["family"].lower():
+                entry["max_seconds"] = 600
             if "category" in params:  # a combo's choices (Stable Audio: Music, Instrument, SFX, One-shot)
                 entry["params"]["category"]["options"] = _combo_options(flat, params["category"].targets)
             entry["task"] = _task(entry["tags"], kind, needs_image)

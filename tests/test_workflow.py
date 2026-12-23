@@ -197,3 +197,81 @@ def test_vision_encoder_gets_only_the_frames_the_model_uses():
            "2": {"class_type": "CLIPVisionEncode", "inputs": {"image": ["1", 0]}}}
     vision_first_frames(pic)
     assert pic["2"]["inputs"]["image"] == ["1", 0] and len(pic) == 2
+
+
+def _node(kind, title="", **inputs):
+    return {"class_type": kind, "inputs": inputs, "_meta": {"title": title}}
+
+
+def _flat(prompt):
+    return W.Flat(prompt=prompt, ui_nodes={}, boundary={}, sg_inputs={}, bypassed_images=[])
+
+
+def test_steps_that_are_off_dont_ask_for_their_models_but_turbo_stays():
+    oi = {"Save": {"output_node": True}}
+    prompt = {"1": _node("Save", x=["2", 0]), "2": _node("ComfySwitchNode", switch=["3", 0], on_false=["4", 0], on_true=["5", 0]),
+              "3": _node("PrimitiveBoolean", "Boolean (enable latent upscale)", value=False),
+              "4": _node("ComfySwitchNode", switch=["6", 0], on_false=["7", 0], on_true=["8", 0]),
+              "5": _node("LatentUpscaleModelLoader", model_name="extra.safetensors"),
+              "6": _node("PrimitiveBoolean", "Boolean (Turbo mode)", value=False), "7": _node("UNETLoader"), "8": _node("LoraLoaderModelOnly")}
+    slim = W.resolve_switches(prompt, oi, keep_ids={"6"})
+    assert set(slim) == {"1", "4", "6", "7", "8"} and slim["1"]["inputs"]["x"] == ["4", 0]
+    assert set(W.resolve_switches(prompt, oi)) == {"1", "7"}  # nothing kept: every fixed switch is settled
+
+
+def test_song_models_take_a_description_lyrics_and_length():
+    text = {"input": {"required": {"caption": ["STRING", {}], "lyrics": ["STRING", {}], "duration": ["FLOAT", {}]}}}
+    old = {"input": {"required": {"tags": ["STRING", {}], "lyrics": ["STRING", {}]}}}
+    prompt = {"1": _node("PrimitiveStringMultiline", "Caption", value="theirs"), "2": _node("PrimitiveStringMultiline", "Lyrics", value="their words"),
+              "3": _node("PrimitiveFloat", "Maximum duration (seconds)", value=60),
+              "4": _node("TextEncodeSong", caption=["1", 0], lyrics=["2", 0], duration=["3", 0]),
+              "5": _node("EmptySongLatentAudio", seconds=["4", 1])}  # the real length comes back from the encoder: leave it linked
+    p = W.find_params(_flat(prompt), {"TextEncodeSong": text})
+    assert {k: p[k].targets for k in ("prompt", "lyrics", "duration")} == {"prompt": [("1", "value")], "lyrics": [("2", "value")], "duration": [("3", "value")]}
+    prompt = {"4": _node("TextEncodeAceStepAudio", tags="theirs", lyrics="their words"), "5": _node("EmptyAceStepLatentAudio", seconds=120)}
+    p = W.find_params(_flat(prompt), {"TextEncodeAceStepAudio": old})
+    assert p["prompt"].targets == [("4", "tags")] and p["lyrics"].targets == [("4", "lyrics")] and p["duration"].targets == [("5", "seconds")]
+
+
+def test_no_lyrics_means_instrumental_not_the_examples_lyrics():
+    from types import SimpleNamespace
+    from prism import generate
+    prompt = {"4": _node("TextEncodeAceStepAudio", tags="theirs", lyrics="their words")}
+    p = {"prompt": W.ParamInfo(targets=[("4", "tags")]), "lyrics": W.ParamInfo(targets=[("4", "lyrics")])}
+    v = generate.Generator._values(SimpleNamespace(), None, {"kind": "audio"}, SimpleNamespace(prompt=prompt), p, {"prompt": "calm piano"})
+    assert W.apply_params(prompt, p, v)["4"]["inputs"] == {"tags": "calm piano", "lyrics": ""}
+
+
+def test_sound_and_3d_are_found_whatever_comfyui_calls_them(tmp_path, monkeypatch):
+    names = [("Audio", "audio", "a1"), ("Music & SFX", "audio", "a2"), ("3D & Textures", "3d", "m1"), ("LLM", "llm", "no")]
+    (tmp_path / "index.json").write_text(json.dumps([{"title": t, "type": k, "templates": [{"name": n}]} for t, k, n in names]), encoding="utf-8")
+    for _t, _k, n in names:
+        (tmp_path / f"{n}.json").write_text('{"nodes": [], "links": []}', encoding="utf-8")
+    monkeypatch.setattr(catalog, "templates_dir", lambda: tmp_path)
+    monkeypatch.setattr(config, "get", lambda k, d=None: str(tmp_path) if k == "comfy_dir" else d)
+    c = catalog.Catalog()
+    c.build({})
+    assert {"a1", "a2", "m1"} <= set(c.entries) and "no" not in c.entries
+
+
+def test_upscaling_stays_within_what_the_card_can_do(tmp_path):
+    from PIL import Image
+    from prism.generate import _upscale
+    def size(w, h, scale):
+        p = tmp_path / "p.png"
+        Image.new("L", (w, h)).save(p)
+        return _upscale(p, scale, True)
+    assert size(400, 300, 4) == {"scale": 4.0, "tiling": False}
+    assert size(1024, 768, 4) == {"scale": 4.0, "tiling": True}
+    assert size(1024, 768, 2) == {"scale": 2.0, "tiling": False}
+    assert size(4000, 3000, 4)["scale"] == 2.0 and size(6000, 6000, 4)["scale"] == 1.0
+    assert size(400, 300, None)["scale"] == 4.0 and size(400, 300, "1; rm")["scale"] == 4.0
+
+
+def test_a_picture_thats_only_previewed_gets_saved():
+    prompt = {"1": _node("PreviewImage", images=["2", 0]), "2": _node("RemoveBackground"), "3": _node("MaskPreview", mask=["2", 1])}
+    W._substitute_frontend_nodes(prompt)
+    assert prompt["1"]["class_type"] == "SaveImage" and prompt["1"]["inputs"]["images"] == ["2", 0] and prompt["3"]["class_type"] == "MaskPreview"
+    prompt = {"1": _node("PreviewImage", images=["2", 0]), "2": _node("X"), "3": _node("SaveImage", images=["2", 0], filename_prefix="a")}
+    W._substitute_frontend_nodes(prompt)
+    assert prompt["1"]["class_type"] == "PreviewImage"  # a step on the way to the saved picture

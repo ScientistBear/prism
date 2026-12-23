@@ -307,7 +307,7 @@ def t_edit_image(a, progress):
 def t_enhance_image(a, progress):
     task = {"upscale": "upscale", "remove_background": "background"}[a.get("task") or "upscale"]
     e = pick(task, a.get("model"))
-    return run_job({"template": e["id"], "prompt": "", "images": [upload(a["image"])], "save_to": a.get("save_to")}, a.get("timeout") or 900, progress)
+    return run_job({"template": e["id"], "prompt": "", "images": [upload(a["image"])], "scale": a.get("scale"), "save_to": a.get("save_to")}, a.get("timeout") or 900, progress)
 
 
 def t_generate_video(a, progress):
@@ -407,9 +407,10 @@ def t_voices(a, progress):
 
 
 def t_sound(a, progress):
-    music = (a.get("kind") or "sfx") == "music"
+    music = (a.get("kind") or "sfx") == "music" or bool(a.get("lyrics"))
     e = pick("music" if music else "sound", a.get("model"))
-    body = {"template": e["id"], "prompt": a["prompt"], "seconds": a.get("seconds") or (30 if music else 5), "seed": a.get("seed"),
+    body = {"template": e["id"], "prompt": a["prompt"], "seconds": a.get("seconds") or (150 if a.get("lyrics") else 30 if music else 5), "seed": a.get("seed"),
+            "lyrics": a.get("lyrics"),
             "save_to": a.get("save_to")}
     if e.get("params", {}).get("category"):
         body["category"] = "Music" if music else "SFX"
@@ -580,7 +581,8 @@ TOOLS = [
      obj({"image": FILE, "instruction": S, "more_images": {"type": "array", "items": S, "description": "Reference pictures, for models that take them."},
           "count": I, "seed": I, "model": MODEL, "save_to": SAVE, "timeout": TIMEOUT}, ["image", "instruction"]), t_edit_image),
     ("enhance_image", "Upscale a picture, or cut out its background (transparent PNG).",
-     obj({"image": FILE, "task": {"type": "string", "enum": ["upscale", "remove_background"]}, "model": MODEL, "save_to": SAVE, "timeout": TIMEOUT},
+     obj({"image": FILE, "task": {"type": "string", "enum": ["upscale", "remove_background"]},
+          "scale": {"type": "integer", "enum": [1, 2, 4], "description": "How many times bigger (default 4; 1 only sharpens)."}, "model": MODEL, "save_to": SAVE, "timeout": TIMEOUT},
          ["image"]), t_enhance_image),
     ("generate_video", "Make a video (most models add sound) from a description, optionally starting from a picture, or between a first and last frame. "
      "Takes one to several minutes; you see frames from it.",
@@ -613,7 +615,9 @@ TOOLS = [
           "seed": I, "save_to": SAVE, "timeout": TIMEOUT}, ["text"]), t_speech),
     ("list_voices", "The voices generate_speech can use.", obj({"model": S}), t_voices),
     ("generate_sound", "Make a sound effect or music from a description.",
-     obj({"prompt": S, "kind": {"type": "string", "enum": ["sfx", "music"]}, "seconds": {"type": "number"}, "seed": I, "model": MODEL,
+     obj({"prompt": S, "kind": {"type": "string", "enum": ["sfx", "music"]},
+          "lyrics": {**S, "description": "Words to sing, for music: lines under [Verse], [Chorus] and so on. Leave out for instrumental."},
+          "seconds": {"type": "number", "description": "Length (a song may end sooner)."}, "seed": I, "model": MODEL,
           "save_to": SAVE, "timeout": TIMEOUT}, ["prompt"]), t_sound),
     ("check_job", "Wait for a Prism job started with wait=false (or one that was still running) and get its result.",
      obj({"job_id": S, "wait_seconds": I, "save_to": SAVE}, ["job_id"]), t_check_job),

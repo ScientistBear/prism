@@ -265,6 +265,8 @@ export function MediaView({ route }) {
   const [image, setImage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [category, setCategory] = useState(null);
+  const [lyrics, setLyrics] = useState('');
+  const [scale, setScale] = useState(4);
   const [reprompt, setReprompt] = useState(null);
   const [recent, setRecent] = useState(null);
   const [d3, setD3] = useState({});          // 3D settings: detail, faces, texture_size, uv_method
@@ -294,6 +296,7 @@ export function MediaView({ route }) {
     sessionStorage.removeItem('prism-studio-prefill');
     const p = JSON.parse(pre);
     if (p.prompt && p.mode === 'again') setPrompt(p.prompt);
+    if (p.mode === 'again') setLyrics(p.params?.lyrics || '');
     if (p.image && p.mode !== 'again' && p.mode !== 'refine3d') setImage({ id: p.image, url: `/media/gallery/${p.image}` });
     if (p.mode === 'refine3d') { setModel3d(p.image); setImage(null); }
     if (p.video) { setVideo({ id: p.video, url: p.video_url || `/media/gallery/${p.video}` }); setImage(null); }
@@ -363,6 +366,8 @@ export function MediaView({ route }) {
     if (pre) {
       for (const k of D3_KEYS) if (pre[k] != null && d[k] != null) d[k] = pre[k];
       if (pre.seed != null) setSeed(String(pre.seed));
+      if (pre.lyrics != null) setLyrics(pre.lyrics);
+      if (pre.scale != null) setScale(pre.scale);
       if (pre.steps != null && entry.params.steps) setSteps(pre.steps);
       if (pre.cfg != null && entry.params.cfg) setCfg(pre.cfg);
       pending.current = null;
@@ -435,6 +440,7 @@ export function MediaView({ route }) {
         // pictures in their slots; an empty slot reuses the first picture
         images: image ? [image, ...more.slice(0, slots - 1)].slice(0, 1 + more.slice(0, slots - 1).reduce((n, x, i) => (x ? i + 1 : n), 0)).map((x) => (x || image).id) : [],
         videos: needsVideo && video ? [video.id] : [],
+        lyrics: entry.params.lyrics ? lyrics : undefined, scale: entry.params.scale ? scale : undefined,
         category: entry.params.category ? category ?? undefined : undefined, reprompt: entry.params.reprompt ? reprompt ?? undefined : undefined,
         ...d3, ...(mode === 'refine3d' ? { model3d: target3d.id, resolution: refineRes, remove_background: noBg } : {}),
         ...(mode === 'endless' ? { count: 1, endless: { keep_going: keepGoing, clips: total ? Math.ceil(total / clampSec(seconds || 5)) : 0 } } : {}),
@@ -538,6 +544,11 @@ export function MediaView({ route }) {
             ${entry.params.prompt && html`<label class="field"><span class="field-label">${promptLabel}<${Info}>Ctrl Enter to ${goLabel.toLowerCase()}</${Info}></span>
               <textarea class="input prompt-box" value=${prompt} placeholder=${placeholder}
                 onInput=${(e) => setPrompt(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); }} /></label>`}
+            ${entry.params.lyrics && html`<label class="field"><span class="field-label">Lyrics<small>Optional</small><${Info}>Put [Verse], [Chorus] or [Bridge] on lines of their own. Leave it empty for music without singing.</${Info}></span>
+              <textarea class="input prompt-box" style="min-height:150px" value=${lyrics} placeholder=${'[Verse]\nHeadlights on the harbour wall\n\n[Chorus]\nStay with me until the morning'}
+                onInput=${(e) => setLyrics(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(); }} /></label>`}
+            ${entry.params.scale && html`<div class="field"><span class="field-label">Size<${Info}>How many times wider and taller. 1× only sharpens. Fine details are invented, so check faces and small text.</${Info}></span>
+              <${Segmented} size="sm" value=${scale} onChange=${setScale} options=${[{ value: 1, label: '1×' }, { value: 2, label: '2×' }, { value: 4, label: '4×' }]} /></div>`}
             ${mode === 'endless' && html`<${Toggle} label="Keep the story going" checked=${keepGoing} onChange=${setKeepGoing}
                 hint=${keepGoing ? 'When your lines run out, the chat model writes what happens next' : 'When your lines run out, the last one carries on'} />
               <div class="field"><span class="field-label">How long<${Info}>Each clip starts from the last frame of the one before, and they're joined into one video in your gallery that grows as it goes. Watch it while it's made, and press Stop when you've seen enough: everything made so far is kept. Other pictures and videos wait until it's done.</${Info}></span>
@@ -551,7 +562,7 @@ export function MediaView({ route }) {
             ${size && html`<div class="field"><span class="field-label">Shape <small>${size.w} × ${size.h}</small></span>
               <div class="aspects">${ASPECTS.map(([k, a, b]) => html`<button class=${cls('aspect', aspect === k && 'on')} onClick=${() => setAspect(k)}>
                 <i style=${`width:${a >= b ? 22 : Math.round(22 * a / b)}px;height:${b >= a ? 22 : Math.round(22 * b / a)}px`} />${k}</button>`)}</div></div>`}
-            ${seconds != null && html`<${Slider} label=${mode === 'endless' ? 'Each clip' : 'Length'} min=${1} max=${sliderMax} step=${0.5} value=${clampSec(seconds)}
+            ${seconds != null && html`<${Slider} label=${mode === 'endless' ? 'Each clip' : entry.params.lyrics ? 'Length, at most' : 'Length'} min=${1} max=${sliderMax} step=${0.5} value=${clampSec(seconds)}
               format=${(v) => `${v} s`} onInput=${(v) => setSeconds(clampSec(v))} edit=${{ min: 1, max: secMax, step: 0.5, unit: 's' }} />`}
             ${seconds != null && entry.max_seconds && seconds > entry.max_seconds && html`<div class="slider-note">${entry.title.split(':')[0]} is made for clips up to ${entry.max_seconds} s. Longer ones take much longer and can fall apart.</div>`}
             ${turbo != null && html`<${Toggle} label="Turbo" hint="The model's fast mode (a few-step LoRA): several times quicker, a little less detail" checked=${turbo} onChange=${pickTurbo} />`}
