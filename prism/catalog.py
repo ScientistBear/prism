@@ -58,7 +58,7 @@ RECOMMENDED = [
     "image_moss_image_t2i", "video_minimax_h3_t2v", "video_minimax_h3_i2v", "3d_trellis2_image_to_model",
     "image_qwen_image_2_1_image_edit", "video_ltx2_5_t2v", "video_ltx2_5_i2v", "video_ltx2_3_t2v", "video_ltx2_3_i2v",
     "video_fastvideo_fasth3_t2v", "video_fastvideo_fasth3_i2v", "utility_kandinsky_imagesr_2_0_upscale_image", "utility_seedvr2_3b_int8_upscale_image",
-    "utility_birefnet_remove_background",
+    "utility_birefnet_v2_remove_background", "utility_birefnet_remove_background",
 ]
 
 
