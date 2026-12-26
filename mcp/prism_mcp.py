@@ -599,7 +599,7 @@ TOOLS = [
          ["video", "instruction"]), t_edit_video),
     ("make_3d_model", "Turn a picture of an object into a textured 3D model (GLB), optionally exported as OBJ, STL, PLY or OFF.",
      obj({"image": FILE, "more_views": {"type": "array", "items": S, "description": "Other views, for multi-view models."},
-          "detail": {**I, "description": "Shape resolution (TRELLIS.2: 1024-2048; HY3D: 256-512)."}, "faces": {**I, "description": "Max faces."},
+          "detail": {**I, "description": "Shape resolution (TRELLIS.2: 1024-2048; Hunyuan3D: 256-512)."}, "faces": {**I, "description": "Max faces."},
           "texture_size": {**I, "description": "1024, 2048 or 4096."}, "export_format": {"type": "string", "enum": ["glb", "obj", "stl", "ply", "off"]},
           "seed": I, "model": MODEL, "save_to": SAVE, "timeout": TIMEOUT}, ["image"]), t_make_3d),
     ("refine_3d_model", "Rebuild a 3D model's shape in much finer detail with Hi3D (shape only, no colours). 5+ minutes.",

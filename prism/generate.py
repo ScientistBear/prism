@@ -166,6 +166,8 @@ class Generator:
             return await self._execute_moss(job, values, push)
         if engine == "hi3d":
             return await self._execute_hi3d(job, values, images, push)
+        if engine == "hunyuan3d":
+            return await self._execute_hunyuan3d(job, values, images, push)
         s = config.load()
         from . import cloud
         on_cloud = cloud.wanted("media")
@@ -392,20 +394,7 @@ class Generator:
             raise ComfyError("Add a picture of the object: this model doesn't remember the one it was made from.")
         job.inputs = job.inputs or [_input_ref(picture)]
         job.prompt = job.prompt or src.get("prompt") or ""
-        job.stage = "Freeing VRAM"
-        push()
-        await ollama.unload_all()
-        try:
-            await comfy.free(force=True)
-        except Exception:
-            pass
-
-        def progress(p, stage):
-            job.progress, job.stage = float(p), stage
-            push()
-
-        seed = values.get("seed")
-        seed = random.randint(0, 2**31 - 1) if seed in (None, "") or int(seed) < 0 else int(seed) % (2**31)
+        progress, seed = await self._own_the_card(job, values, push)
         res = int(values.get("resolution") or 1024)
         res = 512 if res <= 512 else 1536 if res >= 1536 else 1024
         steps = max(5, min(60, int(values.get("steps") or 25)))
@@ -421,6 +410,44 @@ class Generator:
         out.unlink(missing_ok=True)
         extra = {"faces": int(float(info["faces"]))} if info.get("faces") else {}
         job.results = [self._store(job, data, ".glb", untextured=True, **extra)]
+
+    async def _execute_hunyuan3d(self, job: GenJob, values: dict, images: list[Path], push):
+        """Hunyuan3D 2.0: a textured model from one picture, in its own process."""
+        from . import hunyuan3d, scripts3d
+        if not images:
+            raise ComfyError("Add a picture of the object first.")
+        progress, seed = await self._own_the_card(job, values, push)
+        opts = hunyuan3d.settings(values)
+        job.params = {**job.params, "seed": seed, **opts}
+        out = config.CACHE_DIR / f"hunyuan3d_{job.id}.glb"
+        try:
+            info = await hunyuan3d.make(images[0], out, job.template == hunyuan3d.TURBO_ID, seed, opts, progress)
+            job.stage = "Saving"
+            push()
+            data = out.read_bytes()
+        except scripts3d.ScriptError as e:
+            raise ComfyError(str(e)) from None
+        finally:
+            out.unlink(missing_ok=True)
+        extra = {"faces": int(float(info["faces"]))} if info.get("faces") else {}
+        job.results = [self._store(job, data, ".glb", **extra)]
+
+    async def _own_the_card(self, job: GenJob, values: dict, push):
+        """Clear the graphics card for a model that runs outside ComfyUI; returns its progress callback and seed."""
+        job.stage = "Freeing VRAM"
+        push()
+        await ollama.unload_all()
+        try:
+            await comfy.free(force=True)
+        except Exception:
+            pass
+
+        def progress(p, stage):
+            job.progress, job.stage = float(p), stage
+            push()
+
+        seed = values.get("seed")
+        return progress, random.randint(0, 2**31 - 1) if seed in (None, "") or int(seed) < 0 else int(seed) % (2**31)
 
     async def _execute_moss(self, job: GenJob, values: dict, push):
         """MOSS-SoundEffect: its own server, not a ComfyUI workflow."""

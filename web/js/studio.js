@@ -8,6 +8,8 @@ const RESOLUTIONS = [{ value: 480, label: '480p' }, { value: 720, label: '720p' 
 const DETAIL_TRELLIS = [{ value: 1024, label: 'Fast' }, { value: 1536, label: 'Standard' }, { value: 2048, label: 'Max' }];
 const DETAIL_HY = [{ value: 256, label: 'Standard' }, { value: 384, label: 'High' }, { value: 512, label: 'Max' }];
 const FACES = [{ value: 100000, label: '100k' }, { value: 300000, label: '300k' }, { value: 700000, label: '700k' }, { value: 1500000, label: '1.5M' }];
+// a model with its own limits lists its choices (Hunyuan3D 2.0 paints far fewer faces than TRELLIS.2)
+const facesFor = (e) => e.params.faces.options?.map((n) => ({ value: n, label: `${n / 1000}k` })) || FACES;
 const TEXTURES = [{ value: 1024, label: '1K' }, { value: 2048, label: '2K' }, { value: 4096, label: '4K' }];
 const UVS = [{ value: 'pec', label: 'Fast' }, { value: 'adaptive', label: 'Careful' }];
 const REFINE_RES = [{ value: 512, label: '512' }, { value: 1024, label: '1024' }, { value: 1536, label: '1536' }];
@@ -531,7 +533,7 @@ export function MediaView({ route }) {
               ${d3.detail != null && html`<div class="field"><span class="field-label">Shape detail<${Info}>How fine the model's shape is. Max needs the most graphics memory and time.</${Info}></span>
                 <${Segmented} size="sm" value=${d3.detail} onChange=${(v) => setD3({ ...d3, detail: v })} options=${entry.params.detail.default >= 1024 ? DETAIL_TRELLIS : DETAIL_HY} /></div>`}
               ${d3.faces != null && html`<div class="field"><span class="field-label">Max faces<${Info}>Fewer faces make a lighter file for games and the web; more keep fine detail.</${Info}></span>
-                <${Segmented} size="sm" value=${d3.faces} onChange=${(v) => setD3({ ...d3, faces: v })} options=${FACES} /></div>`}
+                <${Segmented} size="sm" value=${d3.faces} onChange=${(v) => setD3({ ...d3, faces: v })} options=${facesFor(entry)} /></div>`}
               ${d3.texture_size != null && html`<div class="field"><span class="field-label">Texture<${Info}>The size of the colour image wrapped around the model.</${Info}></span>
                 <${Segmented} size="sm" value=${d3.texture_size} onChange=${(v) => setD3({ ...d3, texture_size: v })} options=${TEXTURES} /></div>`}
               ${d3.uv_method != null && html`<div class="field"><span class="field-label">UV unwrap<${Info}>How the texture is laid out. Fast runs on the graphics card; Careful uses the processor, is slower and makes fewer seams.</${Info}></span>

@@ -248,6 +248,9 @@ class Catalog:
         from . import hi3d  # so does the Hi3D refiner (its own Python environment)
         if hi3d.installed():
             self._local[hi3d.ID] = hi3d.catalog_entry()
+        from . import hunyuan3d  # and Hunyuan3D 2.0, whose textures ComfyUI can't make
+        for e in hunyuan3d.catalog_entries():
+            self._local[e["id"]] = e
         self._sig = sig
 
     def _add(self, tid: str, wf: dict, oi: dict, meta: dict, kind_hint: str | None, overrides: dict | None = None):
