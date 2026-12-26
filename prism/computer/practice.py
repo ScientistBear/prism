@@ -59,23 +59,13 @@ class PracticeScreen(Screen):
             if not browser:
                 raise ScreenError("The practice screen needs a Chromium-based browser (Chrome, Edge, Brave or Chromium).")
             w, h = self.size
-            profile = tempfile.mkdtemp(prefix="prism-practice-")
-            self.proc = await asyncio.create_subprocess_exec(
-                browser, "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run",
-                "--remote-debugging-port=0", f"--user-data-dir={profile}", f"--window-size={w},{h}", "about:blank",
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **system.detached())
-            ws_url, t0 = None, time.time()
-            while time.time() - t0 < 20:
-                line = await asyncio.wait_for(self.proc.stderr.readline(), 20)
-                if not line:
-                    break
-                m = re.search(rb"DevTools listening on (ws://\S+)", line)
-                if m:
-                    ws_url = m.group(1).decode()
-                    break
+            ws_url, said = await self._launch(browser)
+            if not ws_url:  # now and then Chrome quits as it starts, and starts fine the next time
+                await self.disconnect()
+                ws_url, said = await self._launch(browser)
             if not ws_url:
                 await self.disconnect()
-                raise ScreenError("The practice screen's browser didn't start.")
+                raise ScreenError("The practice screen's browser didn't start." + (f" It said: {said}" if said else ""))
             self.ws = await websockets.connect(ws_url, max_size=64 * 2**20)
             cdp = CDP(self.ws)
             tid = (await cdp.send("Target.createTarget", {"url": "about:blank"}, session=False))["targetId"]
@@ -90,6 +80,28 @@ class PracticeScreen(Screen):
             self.pointer = (w / 2, h / 2)
             self.touch()
             return await self.status()
+
+    async def _launch(self, browser: str) -> tuple[str | None, str]:
+        """Start the browser; returns the address to drive it by (None if it didn't start) and the last thing it said."""
+        w, h = self.size
+        profile = tempfile.mkdtemp(prefix="prism-practice-")
+        self.proc = await asyncio.create_subprocess_exec(
+            browser, "--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run",
+            "--remote-debugging-port=0", f"--user-data-dir={profile}", f"--window-size={w},{h}", "about:blank",
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **system.detached())
+        said, end = "", time.time() + 20
+        while (left := end - time.time()) > 0:
+            try:
+                line = await asyncio.wait_for(self.proc.stderr.readline(), left)
+            except asyncio.TimeoutError:
+                break
+            if not line:
+                break
+            m = re.search(rb"DevTools listening on (ws://\S+)", line)
+            if m:
+                return m.group(1).decode(), said
+            said = line.decode(errors="replace").strip()[:200] or said
+        return None, said
 
     async def _paint(self):
         """The Paint window holds Prism's own paint page."""

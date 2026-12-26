@@ -1148,3 +1148,19 @@ def test_kwin_scripts_are_loaded_with_an_exact_signature():
     for name in ("screen_portal.py", "screen_overlay.py"):
         calls = re.findall(r"\.loadScript\(.*", (ROOT / "engines" / name).read_text(encoding="utf-8"))
         assert calls and all('signature="ss"' in c for c in calls), (name, calls)
+
+
+def test_practice_browser_gets_a_second_chance(monkeypatch):
+    from prism.computer import practice
+    from prism.tools import testing
+    monkeypatch.setattr(testing, "find_browser", lambda: "chrome")
+    tries = []
+
+    async def quits(self, browser):
+        tries.append(browser)
+        return None, "cannot open display"
+
+    monkeypatch.setattr(practice.PracticeScreen, "_launch", quits)
+    with pytest.raises(practice.ScreenError, match="didn't start. It said: cannot open display"):
+        asyncio.run(practice.PracticeScreen().connect())
+    assert len(tries) == 2
